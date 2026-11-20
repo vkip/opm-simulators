@@ -127,6 +127,10 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_newton_skip_confirmation_ = Parameters::Get<Parameters::NetworkNewtonSkipConfirmation>();
     network_backpressure_operability_ = Parameters::Get<Parameters::NetworkBackpressureOperability>();
     keep_stopped_after_failed_reopen_ = Parameters::Get<Parameters::KeepStoppedAfterFailedReopen>();
+    network_newton_free_wells_ = Parameters::Get<Parameters::NetworkNewtonFreeWells>();
+    network_newton_group_rows_ = Parameters::Get<Parameters::NetworkNewtonGroupRows>();
+    network_newton_safeguarded_step_ = Parameters::Get<Parameters::NetworkNewtonSafeguardedStep>();
+    well_test_network_precheck_ = Parameters::Get<Parameters::WellTestNetworkPrecheck>();
     network_autochoke_ = Parameters::Get<Parameters::NetworkAutochoke>();
     network_autochoke_bracket_samples_ = Parameters::Get<Parameters::NetworkAutochokeBracketSamples>();
     network_complementarity_ = Parameters::Get<Parameters::NetworkComplementarity>();
@@ -336,6 +340,25 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::KeepStoppedAfterFailedReopen>
         ("Do not re-open a well that was stopped during its local solve for the next "
          "Newton iteration if its re-open trial in that solve failed");
+    Parameters::Register<Parameters::NetworkNewtonFreeWells>
+        ("In the simultaneous production network solve, do not pin rate- and group-controlled "
+         "producers at their current rates: each is held by the least of its tubing at the node "
+         "pressure, its bhp limit, its own rate limits (WCONPROD/WELTARG, any phase) and, on "
+         "group control, its group target (--network-solver=newton only)");
+    Parameters::Register<Parameters::NetworkNewtonGroupRows>
+        ("In the simultaneous production network solve, let the group-controlled producers of "
+         "each controlling group share that group's target (ORAT/WRAT/GRAT/LRAT), so the target "
+         "a well cannot deliver is taken up by the others in proportion to their targets. "
+         "Implies --network-newton-free-wells (--network-solver=newton only)");
+    Parameters::Register<Parameters::NetworkNewtonSafeguardedStep>
+        ("Give the wells the solved production node pressures at once only where every producer "
+         "flowing in the well model can still lift at them; otherwise take the bounded step "
+         "(--network-solver=newton without --network-newton-damped-step)");
+    Parameters::Register<Parameters::WellTestNetworkPrecheck>
+        ("Before the full well test (WTEST) of a producer under a production network, check "
+         "cheaply whether it has a stable operating point at its node pressure (and, with "
+         "--network-backpressure-operability, against its own back-pressure); if not, the "
+         "well is not re-opened without the full test");
     Parameters::Register<Parameters::NetworkAutochoke>
         ("Solve autochoke nodes inside the simultaneous network solve: the node pressure "
          "becomes the group's common thp and is raised until the oil through the node meets "

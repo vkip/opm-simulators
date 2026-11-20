@@ -215,6 +215,9 @@ update(const bool mandatory_network_balance,
         const bool skip_confirmation = solver_mode == "newton" && this->newtonFullStep()
             && well_model_.param().network_newton_skip_confirmation_;
         this->useNetworkComplementarity(well_model_.param().network_complementarity_);
+        this->useNetworkFreeWells(well_model_.param().network_newton_free_wells_);
+        this->useNetworkGroupRows(well_model_.param().network_newton_group_rows_);
+        this->useNetworkSafeguardedStep(well_model_.param().network_newton_safeguarded_step_);
         this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
         this->useBalancerBackpressure(well_model_.param().network_group_tree_balancer_
                                       && well_model_.param().network_group_tree_balancer_backpressure_);

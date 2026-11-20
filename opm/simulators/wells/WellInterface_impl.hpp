@@ -782,6 +782,36 @@ namespace Opm
             }
         };
 
+        // --well-test-network-precheck: a producer whose thp limit is its
+        // network node's pressure is first asked the cheap question the full
+        // test ends on when it fails -- is there a stable operating point at
+        // that pressure (and, with --network-backpressure-operability, once its
+        // own rate is on the node)? Most tests of shut network wells fail
+        // exactly so, after a hundred or more inner iterations.
+        if (this->param_.well_test_network_precheck_ && this->isProducer() && has_thp_limit
+            && this->getDynamicThpLimit().has_value()) {
+            const auto saved_ws = ws;
+            const auto saved_status = this->wellStatus_;
+            const auto saved_operability = this->operability_status_;
+            const auto bhp = estimateOperableBhp(simulator, simulator.timeStepSize(),
+                                                 groupStateHelper_copy, summary_state, well_state_copy);
+            if (!bhp.has_value()) {
+                notReopened("it has no stable operating point at its network node pressure (pre-check)");
+                return;
+            }
+            if (this->param_.network_backpressure_operability_
+                && !this->operableAgainstNetwork(simulator, groupStateHelper_copy, summary_state,
+                                                 well_state_copy)) {
+                notReopened("it is not operable against its own back-pressure on the network (pre-check)");
+                return;
+            }
+            // Passed: run the full test from where it would have started.
+            ws = saved_ws;
+            this->wellStatus_ = saved_status;
+            this->operability_status_ = saved_operability;
+            updatePrimaryVariables(groupStateHelper_copy);
+        }
+
         bool testWell = true;
         // if a well is closed because all completions are closed, we need to check each completion
         // individually. We first open all completions, then we close one by one by calling updateWellTestState
