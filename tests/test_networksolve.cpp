@@ -3178,9 +3178,35 @@ BOOST_AUTO_TEST_CASE(production_jacobians_reach_the_same_solution)
 }
 
 
-// Replay production systems the simulator wrote out (--network-dump-failures),
-// against the MODEL5 tables. OPM_NETWORK_DUMP_PROD names the directory,
-// OPM_VFP_INCLUDE the directory holding well_vfp.ecl and flowl_{b,c}_vfp.ecl.
+// The production tables a dump refers to: OPM_VFP_INCLUDE names the directory,
+// holding well_vfp.ecl and flowl_{b,c}_vfp.ecl (MODEL5), or OPM_VFP_FILES
+// (colon-separated, relative to it) another deck's, e.g. the ones a field model includes.
+static void loadDumpTables(const char* inc, std::deque<VFPProdTable>& tables,
+                           VFPProdProperties<double>& props, const UnitSystem& units)
+{
+    std::vector<std::filesystem::path> vfp_files;
+    if (const char* list = std::getenv("OPM_VFP_FILES")) {
+        std::istringstream names(list);
+        for (std::string name; std::getline(names, name, ':');) {
+            if (!name.empty()) { vfp_files.push_back(std::filesystem::path(inc) / name); }
+        }
+    } else {
+        for (const char* name : {"well_vfp.ecl", "flowl_b_vfp.ecl", "flowl_c_vfp.ecl"}) {
+            vfp_files.push_back(std::filesystem::path(inc) / name);
+        }
+    }
+    for (const auto& path : vfp_files) {
+        if (!std::filesystem::exists(path)) { continue; }
+        const auto deck = Parser{}.parseFile(path.string());
+        for (const auto& kw : deck.getKeywordList("VFPPROD")) {
+            tables.emplace_back(*kw, /*gaslift_opt_active=*/true, units);
+            props.addTable(tables.back());
+        }
+    }
+}
+
+// Replay production systems the simulator wrote out (--network-dump-failures).
+// OPM_NETWORK_DUMP_PROD names the directory, the tables are loadDumpTables()'s.
 // Each system is solved with both Jacobians; this is where a failure seen in
 // the simulator becomes a millisecond of work.
 BOOST_AUTO_TEST_CASE(replay_production_failures)
@@ -3194,15 +3220,7 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
     std::deque<VFPProdTable> tables;
     VFPProdProperties<double> props;
     const UnitSystem units{};
-    for (const char* name : {"well_vfp.ecl", "flowl_b_vfp.ecl", "flowl_c_vfp.ecl"}) {
-        const auto path = std::filesystem::path(inc) / name;
-        if (!std::filesystem::exists(path)) { continue; }
-        const auto deck = Parser{}.parseFile(path.string());
-        for (const auto& kw : deck.getKeywordList("VFPPROD")) {
-            tables.emplace_back(*kw, /*gaslift_opt_active=*/true, units);
-            props.addTable(tables.back());
-        }
-    }
+    loadDumpTables(inc, tables, props, units);
     BOOST_TEST_MESSAGE("tables loaded: " << tables.size());
 
     std::vector<std::filesystem::path> files;
@@ -3221,7 +3239,9 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
         // OPM_NETWORK_MAX_IT raises the iteration cap, to tell "slow" from "stuck".
         const int max_it = std::getenv("OPM_NETWORK_MAX_IT") ? std::atoi(std::getenv("OPM_NETWORK_MAX_IT")) : 50;
         const auto rf = NetworkSolve::solve(fd, guess, {1e-2, max_it}, NetworkSolve::FullStep{});
-        const auto ra = NetworkSolve::solve(an, guess, {1e-2, max_it}, NetworkSolve::FullStep{});
+        const bool an_ls = std::getenv("OPM_NETWORK_AN_LINESEARCH") != nullptr;
+        const auto ra = an_ls ? NetworkSolve::solve(an, guess, {1e-2, max_it}, NetworkSolve::LineSearch{})
+                              : NetworkSolve::solve(an, guess, {1e-2, max_it}, NetworkSolve::FullStep{});
         const bool cm_ls = std::getenv("OPM_NETWORK_CM_LINESEARCH") != nullptr;
         const auto rc = cm_ls ? NetworkSolve::solve(cm, guess, {1e-2, max_it}, NetworkSolve::LineSearch{})
                               : NetworkSolve::solve(cm, guess, {1e-2, max_it}, NetworkSolve::FullStep{});
@@ -3266,6 +3286,181 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
     BOOST_TEST_MESSAGE("replayed " << files.size() << ": differenced ok " << fd_ok << ", analytic ok "
                        << an_ok << ", both ok and agreeing " << agree << "; complementarity ok " << cm_ok
                        << ", agreeing with analytic " << cm_agree);
+}
+
+
+// Trace one dumped production system iteration by iteration, as solve() with the
+// full step runs it: the worst residual row, the largest step, the active set and
+// where the assembled Jacobian disagrees with differences. OPM_NETWORK_TRACE_PROD
+// names the dump file, the tables are loadDumpTables()'s; OPM_NETWORK_MAX_IT caps
+// the iterations (30).
+BOOST_AUTO_TEST_CASE(trace_production_dump)
+{
+    const char* path = std::getenv("OPM_NETWORK_TRACE_PROD");
+    const char* inc = std::getenv("OPM_VFP_INCLUDE");
+    if (path == nullptr || inc == nullptr || !std::filesystem::is_regular_file(path)) {
+        BOOST_TEST_MESSAGE("OPM_NETWORK_TRACE_PROD / OPM_VFP_INCLUDE not set, nothing to trace");
+        return;
+    }
+    std::deque<VFPProdTable> tables;
+    VFPProdProperties<double> props;
+    const UnitSystem units{};
+    loadDumpTables(inc, tables, props, units);
+    std::ifstream in(path);
+    std::string head;
+    std::getline(in, head);
+    BOOST_REQUIRE_EQUAL(head, "production");
+    auto [sys, guess] = NetworkSolve::readProduction<double>(in, props, units);
+    sys.setAnalyticJacobian(true);
+
+    const int N = sys.numNodes();
+    const int W = sys.numWells();
+    auto name = [&](const int i) -> std::string {
+        if (i < N) { return "p " + sys.nodes()[i + 1].name; }
+        if (i < 4 * N) { return fmt::format("q[{}] {}", (i - N) % 3, sys.nodes()[(i - N) / 3 + 1].name); }
+        if (i < 4 * N + 3 * W) {
+            return fmt::format("qw[{}] {}", (i - 4 * N) % 3, sys.wells()[(i - 4 * N) / 3].name);
+        }
+        if (i < 4 * N + 4 * W) {
+            const int w = i - 4 * N - 3 * W;
+            return fmt::format("ctl/bhp {} [{}]", sys.wells()[w].name, sys.controlLetter(w));
+        }
+        if (i == sys.lambdaIdx()) { return "group"; }
+        return fmt::format("pool {}", i - sys.lambdaIdx() - 1);
+    };
+    const int max_it = std::getenv("OPM_NETWORK_MAX_IT") ? std::atoi(std::getenv("OPM_NETWORK_MAX_IT")) : 30;
+    // OPM_NETWORK_WELLS (comma-separated): the system's view of these wells at
+    // the rate the well model has them at, against the start node pressure. A
+    // well the well model flows at q_start can lift there, so its tubing bhp at
+    // q_start must not exceed the bhp its inflow gives q_start at.
+    if (const char* list = std::getenv("OPM_NETWORK_WELLS")) {
+        std::istringstream names(list);
+        for (std::string wn; std::getline(names, wn, ',');) {
+            const int w = sys.wellIndex(wn);
+            if (w < 0) { continue; }
+            const auto& well = sys.wells()[w];
+            const double p = guess[well.node];
+            const int cp = well.cp;
+            auto at = [&](const double qc) {
+                const double bhp = (qc - well.ipr_a[cp]) / well.ipr_b[cp];
+                std::array<double, 3> q{};
+                for (int ph = 0; ph < 3; ++ph) {
+                    q[ph] = std::max(well.ipr_a[ph] + well.ipr_b[ph] * bhp, 0.0);
+                }
+                const double tub = sys.tableBhp(well.vfp_table, p, q, well.alq) - well.vfp_dp;
+                return fmt::format("q {:8.4g}: inflow bhp {:7.2f}  tubing bhp {:7.2f}  (w {:.4g} o {:.4g} g {:.4g})",
+                                   qc * 86400.0, bhp * 1e-5, tub * 1e-5, q[0] * 86400.0, q[1] * 86400.0,
+                                   q[2] * 86400.0);
+            };
+            std::string out = fmt::format("{} cp {} vfp {} alq {:.4g} vfp_dp {:.2f} bar lift_gas {:.4g} p_node {:.2f} "
+                                          "q_start {:.4g} thp-pot {:.4g} dead_above {:.2f}",
+                                          wn, cp, well.vfp_table, well.alq, well.vfp_dp * 1e-5, well.lift_gas * 86400.0,
+                                          p * 1e-5, well.q_start * 86400.0, sys.thpPotential(well, p) * 86400.0,
+                                          well.dead_above * 1e-5);
+            for (const double f : {0.1, 0.25, 0.5, 1.0, 1.5}) {
+                out += "\n    " + at(f * well.q_start);
+            }
+            BOOST_TEST_MESSAGE(out);
+        }
+    }
+    auto x = sys.start(guess);
+    sys.refreshGuides(x);
+    for (int it = 1; it <= max_it; ++it) {
+        const bool moved = sys.updateControls(x);
+        const auto r = sys.residual(x);
+        int worst = 0;
+        for (int i = 0; i < sys.size(); ++i) {
+            if (std::abs(r[i]) > std::abs(r[worst])) { worst = i; }
+        }
+        std::string set;
+        for (int w = 0; w < W; ++w) { set += sys.controlLetter(w); }
+        double p_min = 1e300;
+        int n_min = 1;
+        for (int n = 1; n <= N; ++n) {
+            if (x[sys.pIdx(n)] < p_min) { p_min = x[sys.pIdx(n)]; n_min = n; }
+        }
+        std::string line = fmt::format("it {:2d} |r| {:9.3g} at {:<28} p_min {:7.2f} bar ({}) {}{}",
+                                       it, std::abs(r[worst]), name(worst), p_min * 1e-5,
+                                       sys.nodes()[n_min].name, set, moved ? "  <- controls moved" : "");
+        if (std::abs(r[worst]) < 1e-2 && !moved) {
+            BOOST_TEST_MESSAGE(line << "\nconverged");
+            return;
+        }
+        const auto J = sys.jacobian(x);
+        // Where the assembled Jacobian and differences disagree: a column whose
+        // derivative is wrong (or a kink right at x) shows up here.
+        std::vector<std::pair<double, int>> bad;
+        for (int j = 0; j < sys.size(); ++j) {
+            auto shifted = x;
+            const double h = 1e-4 * sys.columnScale(j);
+            shifted[j] += h;
+            const auto rj = sys.residual(shifted);
+            double num = 0.0, den = 0.0;
+            for (int i = 0; i < sys.size(); ++i) {
+                const double fd = (rj[i] - r[i]) / h;
+                num = std::max(num, std::abs(fd - J(i, j)));
+                den = std::max(den, std::abs(fd));
+            }
+            if (num > 0.05 * den + 1e-12) { bad.emplace_back(num / std::max(den, 1e-300), j); }
+        }
+        std::sort(bad.rbegin(), bad.rend());
+        std::vector<double> neg(sys.size()), dx;
+        for (int i = 0; i < sys.size(); ++i) { neg[i] = -r[i]; }
+        if (!J.solve(neg, dx)) {
+            BOOST_TEST_MESSAGE(line << "\nsingular Jacobian");
+            return;
+        }
+        const auto raw = dx;
+        dx = sys.limitStep(x, dx);
+        int big = 0;
+        double ratio = 0.0;
+        for (int i = 0; i < sys.size(); ++i) {
+            const double s = std::abs(dx[i]) / sys.columnScale(i);
+            if (s > ratio) { ratio = s; big = i; }
+        }
+        line += fmt::format("\n      step: largest {:.3g} (scaled) on {}{}", ratio, name(big),
+                            raw[big] != dx[big] ? fmt::format(" (limited from {:.3g})", raw[big]) : "");
+        for (std::size_t k = 0; k < std::min<std::size_t>(bad.size(), 4); ++k) {
+            line += fmt::format("\n      Jacobian column {} off by {:.2f} relative", name(bad[k].second),
+                                bad[k].first);
+        }
+        // The wells whose control rows are furthest off: what the row compares.
+        std::vector<std::pair<double, int>> rows;
+        for (int w = 0; w < W; ++w) {
+            rows.emplace_back(std::abs(r[4 * N + 3 * W + w]), w);
+        }
+        std::sort(rows.rbegin(), rows.rend());
+        for (int k = 0; k < 2 && rows[k].first > 0.1; ++k) {
+            const int w = rows[k].second;
+            const auto& well = sys.wells()[w];
+            const double p = x[sys.pIdx(well.node)];
+            std::array<double, 3> q{};
+            for (int ph = 0; ph < 3; ++ph) { q[ph] = x[sys.qwIdx(w, ph)]; }
+            const double tub = Opm::NetworkSolve::ProductionSystem<double>::hasTubing(well)
+                ? sys.tableBhp(well.vfp_table, p, q, well.alq) - well.vfp_dp : 0.0;
+            line += fmt::format("\n      row {} [{}] {:.3g}: p_node {:.2f}  q {:.4g} (limit {:.4g})  bhp {:.2f}  "
+                                "tubing bhp {:.2f}  bhp limit {:.2f}  step bhp {:+.2f} q {:+.4g}",
+                                well.name, sys.controlLetter(w), r[4 * N + 3 * W + w], p * 1e-5,
+                                q[well.cp] * 86400.0, well.oil_rate_limit * 86400.0, x[sys.bhpIdx(w)] * 1e-5,
+                                tub * 1e-5, well.bhp_limit * 1e-5, dx[sys.bhpIdx(w)] * 1e-5,
+                                dx[sys.qwIdx(w, well.cp)] * 86400.0);
+        }
+        BOOST_TEST_MESSAGE(line);
+        for (int i = 0; i < sys.size(); ++i) { x[i] += dx[i]; }
+    }
+    std::string state;
+    for (int w = 0; w < W; ++w) {
+        const auto& well = sys.wells()[w];
+        const double p = x[sys.pIdx(well.node)];
+        state += fmt::format("\n  {:<9} [{}] node {:<9} p {:7.2f} bar  q {:9.4g}  bhp {:7.2f}  thp-pot {:9.4g}  "
+                             "limit {:9.4g}  guide {:9.4g}  pool {}  q_start {:9.4g}  start thp-pot {:9.4g}",
+                             well.name, sys.controlLetter(w), sys.nodes()[well.node].name, p * 1e-5,
+                             x[sys.qwIdx(w, well.cp)] * 86400.0, x[sys.bhpIdx(w)] * 1e-5,
+                             sys.thpPotential(well, p) * 86400.0, well.oil_rate_limit * 86400.0,
+                             well.guide * 86400.0, well.pool, well.q_start * 86400.0,
+                             sys.thpPotential(well, guess[well.node]) * 86400.0);
+    }
+    BOOST_TEST_MESSAGE("not converged; final state:" << state);
 }
 
 

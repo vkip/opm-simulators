@@ -1103,6 +1103,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     }
     if (const auto it = last_production_solve_.find(root.name());
         it != last_production_solve_.end() && it->second.inputs == inputs) {
+        it->second.update = this->pressure_update_;
         if (it->second.bounded) {
             this->newton_bounded_nodes_.insert(it->second.order.begin(), it->second.order.end());
         }
@@ -1177,12 +1178,38 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     // every producer the well model has flowing can still lift against them.
     // One that the solution leaves without a tubing crossing would be stopped
     // by the well model, and the pressure it then leaves behind is not the one
-    // solved for -- the full step overshoots, the bounded one does not.
+    // solved for -- the full step overshoots, the bounded one does not. How far
+    // it overshoots depends on how much of its node's flow the well carries: a
+    // marginal well on a busy node changes the node's pressure drop by little,
+    // and bounding the whole tree for it slows every other node down. Below
+    // --network-newton-safeguard-share it is let go.
     bool bounded = false;
     if (this->network_safeguarded_step_ && this->newton_full_step_) {
-        std::string unlifted;
+        // What the well puts into the branch now (surface volume, all phases):
+        // its inflow at the bhp that gives the rate it has.
+        const auto flowNow = [](const auto& well) {
+            const Scalar b = well.ipr_b[well.cp];
+            if (well.shut || !(well.q_start > Scalar{0}) || !(b < Scalar{0})) {
+                return Scalar{0};
+            }
+            const Scalar bhp = (well.q_start - well.ipr_a[well.cp]) / b;
+            Scalar q = well.lift_gas;
+            for (int ph = 0; ph < Sys::NP; ++ph) {
+                q += std::max(Sys::ipr(well, ph, bhp), Scalar{0});
+            }
+            return well.efficiency * q;
+        };
+        std::vector<Scalar> node_flow(system.numNodes() + 1, Scalar{0});
+        std::vector<Scalar> node_lost(system.numNodes() + 1, Scalar{0});
+        for (int n = 1; n <= system.numNodes(); ++n) {
+            const auto& source = system.nodeSource(n);
+            node_flow[n] = std::max(source[0] + source[1] + source[2], Scalar{0});
+        }
+        std::vector<int> unlifted;
         for (int w = 0; w < system.numWells(); ++w) {
             const auto& well = system.wells()[w];
+            const Scalar q = flowNow(well);
+            node_flow[well.node] += q;
             if (well.shut || !(well.q_start > Scalar{0}) || !Sys::hasTubing(well)) {
                 continue;
             }
@@ -1190,17 +1217,37 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             const Scalar p_new = result.node_pressure[well.node];
             if (p_new > p_old && system.thpPotential(well, p_new) <= Scalar{0}
                 && system.thpPotential(well, p_old) > Scalar{0}) {
-                unlifted += " " + well.name;
+                unlifted.push_back(w);
+                node_lost[well.node] += q;
             }
         }
-        if (!unlifted.empty()) {
-            bounded = true;
+        const auto share = [&](const int n) {
+            return node_flow[n] > Scalar{0} ? node_lost[n] / node_flow[n] : Scalar{1};
+        };
+        std::string lost, tolerated;
+        for (const int w : unlifted) {
+            const auto& well = system.wells()[w];
+            const Scalar s = share(well.node);
+            const bool bounds = s >= this->network_safeguard_share_;
+            bounded = bounded || bounds;
+            (bounds ? lost : tolerated) += fmt::format(" {} ({:.1f}% of {})", well.name, 100 * s,
+                                                       system.nodes()[well.node].name);
+        }
+        if (bounded) {
             for (const auto& name : order) {
                 this->newton_bounded_nodes_.insert(name);
             }
             OpmLog::debug(fmt::format("Network: bounded step under {} at report step {}: no tubing "
-                                      "crossing at the solved pressures for{}",
-                                      root.name(), reportStepIdx, unlifted));
+                                      "crossing at the solved pressures for{}{}",
+                                      root.name(), reportStepIdx, lost,
+                                      tolerated.empty() ? std::string{}
+                                                        : "; below the share limit:" + tolerated));
+        } else if (!tolerated.empty()) {
+            OpmLog::debug(fmt::format("Network: full step under {} at report step {} although no "
+                                      "tubing crossing at the solved pressures for{}: below the "
+                                      "share limit {:.3g} of their node's flow",
+                                      root.name(), reportStepIdx, tolerated,
+                                      this->network_safeguard_share_));
         }
     }
     std::map<std::string, Scalar> pressures;
@@ -1222,7 +1269,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     last_production_solve_[root.name()] = SolvedTree{
         std::move(inputs), pressures, order,
         std::make_shared<const NetworkSolve::ProductionSystem<Scalar>>(system), std::move(predicted),
-        bounded};
+        bounded, result.state, this->pressure_update_, {}, {}};
     return pressures;
 }
 
@@ -1336,6 +1383,35 @@ wellBackpressureThp(const std::string& well,
     if (chain.size() == 1) {
         return leaf->second;         // the leaf itself is held
     }
+    if (this->backpressure_group_aware_ && this->newton_solver_) {
+        if (const auto dp = this->solvedNetworkResponse_(well, ref.node, delta)) {
+            return leaf->second + *dp;
+        }
+    }
+
+    // Under a controlling group at its target, the group's other
+    // group-controlled wells give up what this one adds, in the target's mode,
+    // each in proportion to its own rate and at its own phase split.
+    std::vector<std::array<Scalar, 3>> comp(chain.size(), std::array<Scalar, 3>{});   // IndexTraits order
+    if (this->backpressure_group_aware_) {
+        const auto& gc = this->groupCompensation_(well);
+        if (gc.total > Scalar{0}) {
+            Scalar added = 0.0;
+            for (int ph = 0; ph < 3; ++ph) {
+                added += gc.mode[ph] * delta[canon[ph]];
+            }
+            const Scalar f = std::clamp(added / gc.total, Scalar{-1}, Scalar{1});
+            for (std::size_t k = 0; k < chain.size(); ++k) {
+                const auto u = gc.under.find(chain[k]);
+                if (u == gc.under.end()) {
+                    continue;
+                }
+                for (int ph = 0; ph < 3; ++ph) {
+                    comp[k][canon[ph]] = -f * u->second[ph];
+                }
+            }
+        }
+    }
 
     using Calc = NetworkVfpPressureCalculator<Scalar, IndexTraits, VFPProdProperties<Scalar>>;
     // The change reaches each branch scaled by the efficiencies of the nodes
@@ -1366,7 +1442,7 @@ wellBackpressureThp(const std::string& well,
         rates[IndexTraits::waterPhaseIdx] = bd->second.water_rate;
         rates[IndexTraits::gasPhaseIdx] = bd->second.gas_rate;
         for (int i = 0; i < 3; ++i) {
-            rates[i] = std::max(rates[i] + factor * scale[k] * delta[i], Scalar{0});
+            rates[i] = std::max(rates[i] + factor * scale[k] * (delta[i] + comp[k][i]), Scalar{0});
         }
         Calc::prepareRates(rates);
         const auto res = Calc::compute(*well_model_.getVFPProperties().getProd(), *branch->vfp_table(),
@@ -1384,6 +1460,191 @@ wellBackpressureThp(const std::string& well,
         return std::nullopt;
     }
     return leaf->second + (*with - *without);
+}
+
+template<typename Scalar, typename IndexTraits>
+std::optional<Scalar>
+BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+solvedNetworkResponse_(const std::string& well,
+                       const std::string& leaf,
+                       const std::vector<Scalar>& delta) const
+{
+    using Sys = NetworkSolve::ProductionSystem<Scalar>;
+    const std::array<int, 3> canon{IndexTraits::waterPhaseIdx, IndexTraits::oilPhaseIdx,
+                                   IndexTraits::gasPhaseIdx};
+    for (auto& [root, tree] : this->last_production_solve_) {
+        if (!tree.system || tree.update != this->pressure_update_ || tree.state.empty()) {
+            continue;
+        }
+        const auto at = std::find(tree.order.begin(), tree.order.end(), leaf);
+        if (at == tree.order.end()) {
+            continue;
+        }
+        const int n = static_cast<int>(at - tree.order.begin());
+        if (n == 0) {
+            return Scalar{0};        // the root's pressure is held
+        }
+        // A well the solve has flowing answers through its own rows: a source
+        // at its node would be offset by its own tubing.
+        const int w = tree.system->wellIndex(well);
+        if (w >= 0 && tree.system->control(w) != Sys::Control::Shut) {
+            return std::nullopt;
+        }
+        auto sens = tree.sensitivity.find(n);
+        if (sens == tree.sensitivity.end()) {
+            // One transposed solve gives the node's pressure response to a
+            // source of each phase at the node: row pIdx(n) of J^-1.
+            auto system = *tree.system;
+            system.setVfpProperties(*well_model_.getVFPProperties().getProd());
+            const auto J = system.jacobian(tree.state);
+            const int size = system.size();
+            NetworkSolve::DenseMatrix<Scalar> Jt(size);
+            for (int i = 0; i < size; ++i) {
+                for (int j = 0; j < size; ++j) {
+                    Jt(i, j) = J(j, i);
+                }
+            }
+            std::vector<Scalar> e(size, Scalar{0}), z;
+            e[system.pIdx(n)] = Scalar{1};
+            std::array<Scalar, 3> g;
+            g.fill(std::numeric_limits<Scalar>::quiet_NaN());
+            if (Jt.solve(e, z)) {
+                for (int ph = 0; ph < Sys::NP; ++ph) {
+                    // The balance rows are scaled by the rate scale; a source s
+                    // enters them as -s / scale.
+                    g[ph] = z[system.qIdx(n, ph)] / system.columnScale(system.qIdx(n, ph));
+                }
+            }
+            sens = tree.sensitivity.emplace(n, g).first;
+        }
+        if (!std::isfinite(sens->second[0])) {
+            return std::nullopt;
+        }
+        std::array<Scalar, 3> ds{};
+        Scalar dp = 0.0;
+        for (int ph = 0; ph < Sys::NP; ++ph) {
+            ds[ph] = delta[canon[ph]];
+            dp += sens->second[ph] * ds[ph];
+        }
+        if (std::abs(dp) > unit::barsa) {
+            // Large enough for the linearisation to matter: solve once with the
+            // source added, from the solution, and scale the linear response
+            // to it for this well until the next pressure update.
+            auto sc = tree.secant.find(well);
+            if (sc == tree.secant.end()) {
+                Scalar ratio = 1.0;
+                auto system = *tree.system;
+                system.setVfpProperties(*well_model_.getVFPProperties().getProd());
+                auto src = system.nodeSource(n);
+                for (int ph = 0; ph < Sys::NP; ++ph) {
+                    src[ph] += ds[ph];
+                }
+                system.setNodeSource(n, src);
+                std::vector<Scalar> guess(tree.order.size(), system.terminalPressure());
+                for (std::size_t i = 0; i < tree.order.size(); ++i) {
+                    if (const auto p = tree.pressures.find(tree.order[i]); p != tree.pressures.end()) {
+                        guess[i] = p->second;
+                    }
+                }
+                const auto r = NetworkSolve::solve(system, guess, this->solveParams(), NetworkSolve::FullStep{});
+                Scalar nonlinear = std::numeric_limits<Scalar>::quiet_NaN();
+                if (r.converged) {
+                    nonlinear = r.node_pressure[n] - guess[n];
+                    // Can change sign: gas added to a riser can lighten its column.
+                    ratio = std::clamp(nonlinear / dp, Scalar{-10}, Scalar{10});
+                }
+                OpmLog::debug(fmt::format("Network: back-pressure of {} at {} from the solved network: "
+                                          "linear {:.3f} bar, re-solved {:.3f} bar",
+                                          well, leaf, dp / unit::barsa, nonlinear / unit::barsa));
+                sc = tree.secant.emplace(well, ratio).first;
+            }
+            dp *= sc->second;
+        }
+        return dp;
+    }
+    return std::nullopt;
+}
+
+template<typename Scalar, typename IndexTraits>
+const typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::GroupCompensation&
+BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+groupCompensation_(const std::string& well) const
+{
+    auto& gc = this->group_compensation_[well];
+    if (gc.update == this->pressure_update_) {
+        return gc;
+    }
+    gc = GroupCompensation{};
+    gc.update = this->pressure_update_;
+    const auto& schedule = well_model_.schedule();
+    const int step = this->backpressure_step_;
+    if (step < 0 || !schedule.hasWell(well, step)) {
+        return gc;
+    }
+    const auto& gs = well_model_.groupState();
+    auto parentOf = [&](const std::string& g) {
+        return g == "FIELD" ? std::string{} : schedule.getGroup(g, step).parent();
+    };
+    // The nearest group up the tree that is held at a rate target.
+    std::string ctrl;
+    for (std::string g = schedule.getWell(well, step).groupName(); !g.empty(); g = parentOf(g)) {
+        if (!gs.has_production_control(g)) {
+            continue;
+        }
+        using M = Group::ProductionCMode;
+        switch (gs.production_control(g)) {
+        case M::ORAT: gc.mode = {0, 1, 0}; ctrl = g; break;
+        case M::WRAT: gc.mode = {1, 0, 0}; ctrl = g; break;
+        case M::GRAT: gc.mode = {0, 0, 1}; ctrl = g; break;
+        case M::LRAT: gc.mode = {1, 1, 0}; ctrl = g; break;
+        default: break;
+        }
+        if (!ctrl.empty()) {
+            break;
+        }
+    }
+    if (ctrl.empty()) {
+        return gc;
+    }
+    const auto& network = schedule[step].network();
+    auto isUnderCtrl = [&](std::string g) {
+        for (; !g.empty(); g = parentOf(g)) {
+            if (g == ctrl) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const auto& [name, ref] : this->backpressure_ref_) {
+        if (name == well || !ref.grup || !network.has_node(ref.node) || !isUnderCtrl(ref.node)) {
+            continue;
+        }
+        std::array<Scalar, 3> q;
+        Scalar m = 0.0;
+        for (int ph = 0; ph < 3; ++ph) {
+            q[ph] = ref.efficiency * ref.rates[ph];
+            m += gc.mode[ph] * q[ph];
+        }
+        if (!(m > Scalar{0})) {
+            continue;
+        }
+        gc.total += m;
+        for (std::string node = ref.node;;) {
+            auto& u = gc.under[node];
+            for (int ph = 0; ph < 3; ++ph) {
+                u[ph] += q[ph];
+            }
+            const auto up = network.uptree_branch(node);
+            if (!up) {
+                break;
+            }
+            node = up->uptree_node();
+        }
+    }
+    OpmLog::debug(fmt::format("Network: back-pressure of {}: group {} at its target, the other "
+                              "group-controlled wells under it give way ({:.4g} in the target's mode)",
+                              well, ctrl, gc.total * 86400.0));
+    return gc;
 }
 
 template<typename Scalar, typename IndexTraits>
@@ -1610,6 +1871,7 @@ updatePressures(const int reportStepIdx,
     // back-pressure a single well's rate change puts on its node.
     this->backpressure_ref_.clear();
     this->backpressure_step_ = reportStepIdx;
+    ++this->pressure_update_;
     {
         const auto& pu = well_model_.phaseUsage();
         const std::array<int, 3> canon{IndexTraits::waterPhaseIdx, IndexTraits::oilPhaseIdx,
@@ -1623,18 +1885,18 @@ updatePressures(const int reportStepIdx,
             BackpressureRef ref{well->wellEcl().groupName(),
                                 static_cast<Scalar>(well->wellEcl().getEfficiencyFactor(/*network=*/true))
                                     * ws.efficiency_scaling_factor,
-                                {}};
+                                {}, ws.production_cmode == Well::ProducerCMode::GRUP};
             for (int ph = 0; ph < 3; ++ph) {
                 const int a = pu.canonicalToActivePhaseIdx(canon[ph]);
                 ref.rates[ph] = (a >= 0) ? std::max(-ws.surface_rates[a], Scalar{0}) : Scalar{0};
             }
             this->backpressure_ref_.emplace(well->name(), std::move(ref));
         }
-        if (this->balancer_backpressure_) {
-            // The balancer's limits must be the same on every rank, so every
-            // rank needs every well's reference, not only its own wells'.
-            // Rates and efficiencies are non-negative and equal on the ranks
-            // that share a well: the max gathers them.
+        if (this->balancer_backpressure_ || this->backpressure_group_aware_) {
+            // The balancer's limits and the group compensation must be the same
+            // on every rank, so every rank needs every well's reference, not
+            // only its own wells'. Rates and efficiencies are non-negative and
+            // equal on the ranks that share a well: the max gathers them.
             const auto& schedule = well_model_.schedule();
             std::vector<std::string> names;
             for (const auto& name : schedule.wellNames(reportStepIdx)) {
@@ -1643,23 +1905,26 @@ updatePressures(const int reportStepIdx,
                     names.push_back(name);
                 }
             }
-            std::vector<Scalar> buf(4 * names.size(), Scalar{0});
+            constexpr int k = 5;
+            std::vector<Scalar> buf(k * names.size(), Scalar{0});
             for (std::size_t i = 0; i < names.size(); ++i) {
                 const auto it = this->backpressure_ref_.find(names[i]);
                 if (it != this->backpressure_ref_.end()) {
-                    buf[4 * i] = it->second.efficiency;
+                    buf[k * i] = it->second.efficiency;
                     for (int ph = 0; ph < 3; ++ph) {
-                        buf[4 * i + 1 + ph] = it->second.rates[ph];
+                        buf[k * i + 1 + ph] = it->second.rates[ph];
                     }
+                    buf[k * i + 4] = it->second.grup ? Scalar{1} : Scalar{0};
                 }
             }
             well_model_.comm().max(buf.data(), buf.size());
             for (std::size_t i = 0; i < names.size(); ++i) {
-                if (!(buf[4 * i] > Scalar{0})) {
+                if (!(buf[k * i] > Scalar{0})) {
                     continue;
                 }
                 const auto& w = schedule.getWell(names[i], reportStepIdx);
-                BackpressureRef ref{w.groupName(), buf[4 * i], {buf[4 * i + 1], buf[4 * i + 2], buf[4 * i + 3]}};
+                BackpressureRef ref{w.groupName(), buf[k * i], {buf[k * i + 1], buf[k * i + 2], buf[k * i + 3]},
+                                    buf[k * i + 4] > Scalar{0}};
                 this->backpressure_ref_.insert_or_assign(names[i], std::move(ref));
             }
         }
