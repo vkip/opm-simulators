@@ -174,6 +174,10 @@ struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
 struct NetworkNewtonSkipConfirmation { static constexpr bool value = false; };
 struct NetworkBackpressureOperability { static constexpr bool value = false; };
 struct KeepStoppedAfterFailedReopen { static constexpr bool value = false; };
+struct NetworkNewtonFreeWells { static constexpr bool value = false; };
+struct NetworkNewtonGroupRows { static constexpr bool value = false; };
+struct NetworkNewtonSafeguardedStep { static constexpr bool value = false; };
+struct WellTestNetworkPrecheck { static constexpr bool value = false; };
 struct NetworkAutochoke { static constexpr bool value = false; };
 struct NetworkAutochokeBracketSamples { static constexpr int value = 300; };
 struct NetworkComplementarity { static constexpr bool value = false; };
@@ -418,6 +422,18 @@ public:
     /// End a network balance after the wells are re-solved at a converged
     /// simultaneous solution, without a sub-iteration to confirm it.
     bool network_newton_skip_confirmation_;
+
+    /// Newton network solve: no well pinned at its rate; each well is held by
+    /// the least of its tubing, bhp limit, own rate limits and group target.
+    bool network_newton_free_wells_;
+    /// Newton network solve: group-controlled wells share their controlling
+    /// group's target, redistributed when some of them cannot deliver.
+    bool network_newton_group_rows_;
+    /// Full step only for trees whose solved pressures every flowing well lifts.
+    bool network_newton_safeguarded_step_;
+    /// Skip the full well test of a producer under a production network when
+    /// a cheap check finds no operable point at its node pressure.
+    bool well_test_network_precheck_;
 
     /// Path prefix for writing network systems that fail to converge; empty off.
     std::string network_dump_failures_;
