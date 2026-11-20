@@ -173,10 +173,13 @@ struct NetworkNewtonDampedStep { static constexpr bool value = false; };
 struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
 struct NetworkNewtonSkipConfirmation { static constexpr bool value = false; };
 struct NetworkBackpressureOperability { static constexpr bool value = false; };
+struct NetworkBackpressureGroupAware { static constexpr bool value = false; };
 struct KeepStoppedAfterFailedReopen { static constexpr bool value = false; };
 struct NetworkNewtonFreeWells { static constexpr bool value = false; };
 struct NetworkNewtonGroupRows { static constexpr bool value = false; };
 struct NetworkNewtonSafeguardedStep { static constexpr bool value = false; };
+template<class Scalar>
+struct NetworkNewtonSafeguardShare { static constexpr Scalar value = 0.1; };
 struct WellTestNetworkPrecheck { static constexpr bool value = false; };
 struct NetworkAutochoke { static constexpr bool value = false; };
 struct NetworkAutochokeBracketSamples { static constexpr int value = 300; };
@@ -414,6 +417,9 @@ public:
     /// Check a producer's re-opening against the back-pressure its own rate
     /// puts on its network node.
     bool network_backpressure_operability_;
+    /// The back-pressure check lets the group's other wells give way: from the
+    /// solved network under the Newton solver, by group compensation otherwise.
+    bool network_backpressure_group_aware_;
 
     /// Do not re-open a well, stopped during its local solve, whose re-open
     /// trial in the same solve failed.
@@ -431,6 +437,9 @@ public:
     bool network_newton_group_rows_;
     /// Full step only for trees whose solved pressures every flowing well lifts.
     bool network_newton_safeguarded_step_;
+    /// Share of a node's flow its unlifted wells must carry before the
+    /// safeguard bounds the step.
+    Scalar network_newton_safeguard_share_;
     /// Skip the full well test of a producer under a production network when
     /// a cheap check finds no operable point at its node pressure.
     bool well_test_network_precheck_;
