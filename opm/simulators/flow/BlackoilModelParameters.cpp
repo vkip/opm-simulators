@@ -126,10 +126,12 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_newton_bhp_resolve_ = Parameters::Get<Parameters::NetworkNewtonBhpResolve>();
     network_newton_skip_confirmation_ = Parameters::Get<Parameters::NetworkNewtonSkipConfirmation>();
     network_backpressure_operability_ = Parameters::Get<Parameters::NetworkBackpressureOperability>();
+    network_backpressure_group_aware_ = Parameters::Get<Parameters::NetworkBackpressureGroupAware>();
     keep_stopped_after_failed_reopen_ = Parameters::Get<Parameters::KeepStoppedAfterFailedReopen>();
     network_newton_free_wells_ = Parameters::Get<Parameters::NetworkNewtonFreeWells>();
     network_newton_group_rows_ = Parameters::Get<Parameters::NetworkNewtonGroupRows>();
     network_newton_safeguarded_step_ = Parameters::Get<Parameters::NetworkNewtonSafeguardedStep>();
+    network_newton_safeguard_share_ = Parameters::Get<Parameters::NetworkNewtonSafeguardShare<Scalar>>();
     well_test_network_precheck_ = Parameters::Get<Parameters::WellTestNetworkPrecheck>();
     network_autochoke_ = Parameters::Get<Parameters::NetworkAutochoke>();
     network_autochoke_bracket_samples_ = Parameters::Get<Parameters::NetworkAutochokeBracketSamples>();
@@ -337,6 +339,12 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "require an operable point at the THP that includes the back-pressure of its own "
          "rate on its network node (the rest of the network held fixed), not only at the "
          "current node pressure");
+    Parameters::Register<Parameters::NetworkBackpressureGroupAware>
+        ("In the back-pressure of a producer's own rate (--network-backpressure-operability, "
+         "--well-test-network-precheck, the group tree balancer), let the rest of the network "
+         "respond: with --network-solver=newton, from the last solved network (group rows, pools "
+         "and the other wells' tubing included); otherwise the other group-controlled wells of "
+         "its controlling group give up what it adds in the group target's phase");
     Parameters::Register<Parameters::KeepStoppedAfterFailedReopen>
         ("Do not re-open a well that was stopped during its local solve for the next "
          "Newton iteration if its re-open trial in that solve failed");
@@ -354,6 +362,10 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Give the wells the solved production node pressures at once only where every producer "
          "flowing in the well model can still lift at them; otherwise take the bounded step "
          "(--network-solver=newton without --network-newton-damped-step)");
+    Parameters::Register<Parameters::NetworkNewtonSafeguardShare<Scalar>>
+        ("With --network-newton-safeguarded-step: take the bounded step only where the producers "
+         "that cannot lift at the solved pressures carry at least this share of their node's "
+         "flow (surface volume rate, all phases); 0 bounds on any one of them");
     Parameters::Register<Parameters::WellTestNetworkPrecheck>
         ("Before the full well test (WTEST) of a producer under a production network, check "
          "cheaply whether it has a stable operating point at its node pressure (and, with "

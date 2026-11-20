@@ -72,6 +72,8 @@ struct Result
     /// Production only: every well's water/oil/gas and bhp at the solution.
     std::vector<std::array<Scalar, 3>> well_phase_rates;
     std::vector<Scalar> well_bhp;
+    /// The converged unknowns, for a linearisation about the solution.
+    std::vector<Scalar> state;
 };
 
 /// Dense square system, solved by Dune. The networks this solves have tens of
@@ -350,6 +352,7 @@ solve(Sys& system,
                                 false, false, {}, switches};
             done.well_phase_rates = system.wellPhaseRates(x);
             done.well_bhp = system.wellBhps(x);
+            done.state = x;
             return done;
         }
         last = {false, it, {}, {}, worst, controls_moved, false, joined(), switches};
