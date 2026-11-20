@@ -217,11 +217,15 @@ update(const bool mandatory_network_balance,
         this->useNetworkComplementarity(well_model_.param().network_complementarity_);
         this->useNetworkFreeWells(well_model_.param().network_newton_free_wells_);
         this->useNetworkGroupRows(well_model_.param().network_newton_group_rows_);
-        this->useNetworkSafeguardedStep(well_model_.param().network_newton_safeguarded_step_);
+        this->useNetworkSafeguardedStep(well_model_.param().network_newton_safeguarded_step_,
+                                        well_model_.param().network_newton_safeguard_share_);
         this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
         this->useBalancerBackpressure(well_model_.param().network_group_tree_balancer_
                                       && well_model_.param().network_group_tree_balancer_backpressure_);
-        this->dumpNetworkFailuresTo(well_model_.param().network_dump_failures_);
+        this->useBackpressureGroupAware(well_model_.param().network_backpressure_group_aware_);
+        // Every rank solves the same system; one writes it.
+        this->dumpNetworkFailuresTo(well_model_.comm().rank() == 0
+                                    ? well_model_.param().network_dump_failures_ : std::string{});
         if (solver_mode == "newton") {
             // The simultaneous solve needs every well's rate response to its own
             // bhp. That is the implicit IPR, which the well solve maintains only

@@ -254,7 +254,8 @@ public:
     /// --network-newton-safeguarded-step.
     void useNetworkFreeWells(const bool on) { network_free_wells_ = on; }
     void useNetworkGroupRows(const bool on) { network_group_rows_ = on; }
-    void useNetworkSafeguardedStep(const bool on) { network_safeguarded_step_ = on; }
+    void useNetworkSafeguardedStep(const bool on, const Scalar share)
+    { network_safeguarded_step_ = on; network_safeguard_share_ = share; }
 
     /// The last production solve's rates (opm's signed active-phase rates) and
     /// bhp for a well it has on THP control; false if no solve covers it so.
@@ -297,6 +298,8 @@ public:
     /// balancer limit (overrideBalancerLimits); keeps the back-pressure
     /// references of all wells on every rank.
     void useBalancerBackpressure(const bool on) { balancer_backpressure_ = on; }
+    /// See --network-backpressure-group-aware.
+    void useBackpressureGroupAware(const bool on) { backpressure_group_aware_ = on; }
     bool gasLiftNetworkResponse() const { return gaslift_network_response_; }
 
     /// What a well would produce, and at what bhp, with its lift gas set to
@@ -429,6 +432,7 @@ protected:
     bool network_free_wells_ = false;
     bool network_group_rows_ = false;
     bool network_safeguarded_step_ = false;
+    Scalar network_safeguard_share_ = 0.0;
     /// Nodes of trees whose solution the safeguard did not give the wells at
     /// once in the current pressure update.
     mutable std::set<std::string> newton_bounded_nodes_;
@@ -445,8 +449,33 @@ protected:
         std::map<std::string, std::pair<std::array<Scalar, 3>, Scalar>> wells;
         /// The safeguard gave its nodes the bounded step, not the solution.
         bool bounded = false;
+        /// The converged unknowns, and the pressure update that last confirmed them.
+        std::vector<Scalar> state;
+        int update = -1;
+        /// Per node index: d(node pressure)/d(extra water, oil, gas source at the node).
+        std::map<int, std::array<Scalar, 3>> sensitivity;
+        /// Per well: nonlinear over linear pressure response, for wells large
+        /// enough to need it.
+        std::map<std::string, Scalar> secant;
     };
     mutable std::map<std::string, SolvedTree> last_production_solve_;
+    /// The change of \p leaf's pressure when \p delta (network-weighted, by
+    /// IndexTraits phase) is added there, from the last solved tree holding it:
+    /// group rows, pools and the other wells' tubing respond. nullopt where no
+    /// current solve covers the leaf or the well is in that solve.
+    std::optional<Scalar> solvedNetworkResponse_(const std::string& well, const std::string& leaf,
+                                                 const std::vector<Scalar>& delta) const;
+    /// What the other group-controlled wells of a well's controlling group
+    /// would give up to keep the group's target: per network node, the
+    /// water/oil/gas rates of those under it, and their total in the target's mode.
+    struct GroupCompensation {
+        int update = -1;
+        std::array<Scalar, 3> mode{};
+        Scalar total = 0.0;
+        std::map<std::string, std::array<Scalar, 3>> under;
+    };
+    const GroupCompensation& groupCompensation_(const std::string& well) const;
+    mutable std::map<std::string, GroupCompensation> group_compensation_;
     /// The rate (control phase) a well of a solved tree can produce against
     /// its own back-pressure: the q at which its THP potential at the node
     /// pressure, moved by its own rate change from the solved rate with the
@@ -480,9 +509,11 @@ protected:
     /// Producers' network-weighted rates (water, oil, gas; production
     /// positive) and leaf node at the last production pressure update: the
     /// rates the branch data were computed with.
-    struct BackpressureRef { std::string node; Scalar efficiency; std::array<Scalar, 3> rates; };
+    struct BackpressureRef { std::string node; Scalar efficiency; std::array<Scalar, 3> rates; bool grup = false; };
     std::map<std::string, BackpressureRef> backpressure_ref_;
     int backpressure_step_ = -1;
+    /// Counts production pressure updates; solved trees and caches carry the one they belong to.
+    int pressure_update_ = 0;
     mutable std::map<std::string, int> newton_step_failures_;
     mutable double newton_solve_time_ = 0.0;
     mutable long newton_solves_ = 0;
@@ -503,6 +534,7 @@ public:
 protected:
     bool gaslift_network_response_ = false;
     bool balancer_backpressure_ = false;
+    bool backpressure_group_aware_ = false;
     std::string network_dump_prefix_;
     mutable int network_dumps_written_ = 0;
 
