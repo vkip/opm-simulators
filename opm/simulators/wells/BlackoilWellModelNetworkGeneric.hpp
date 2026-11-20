@@ -247,7 +247,14 @@ public:
     /// Whether the last pressure update solved every network tree it was
     /// offered simultaneously (and was offered at least one).
     bool lastUpdateSolvedByNewton() const
-    { return newton_trees_attempted_ > 0 && newton_trees_solved_ == newton_trees_attempted_; }
+    { return newton_trees_attempted_ > 0 && newton_trees_solved_ == newton_trees_attempted_
+             && newton_bounded_nodes_.empty(); }
+
+    /// See --network-newton-free-wells, --network-newton-group-rows and
+    /// --network-newton-safeguarded-step.
+    void useNetworkFreeWells(const bool on) { network_free_wells_ = on; }
+    void useNetworkGroupRows(const bool on) { network_group_rows_ = on; }
+    void useNetworkSafeguardedStep(const bool on) { network_safeguarded_step_ = on; }
 
     /// The last production solve's rates (opm's signed active-phase rates) and
     /// bhp for a well it has on THP control; false if no solve covers it so.
@@ -419,6 +426,12 @@ protected:
     bool network_group_control_ = false;
     bool network_autochoke_ = false;
     bool network_complementarity_ = false;
+    bool network_free_wells_ = false;
+    bool network_group_rows_ = false;
+    bool network_safeguarded_step_ = false;
+    /// Nodes of trees whose solution the safeguard did not give the wells at
+    /// once in the current pressure update.
+    mutable std::set<std::string> newton_bounded_nodes_;
     std::map<std::string, Scalar> well_vfp_dp_;
     /// Last production solve per tree root: the inputs it was built from and
     /// what it gave. Inside a network sub-loop the wells are frozen, so the
@@ -430,6 +443,8 @@ protected:
         std::shared_ptr<const NetworkSolve::ProductionSystem<Scalar>> system;
         /// Per well: water/oil/gas rates (production positive) and bhp at the solution.
         std::map<std::string, std::pair<std::array<Scalar, 3>, Scalar>> wells;
+        /// The safeguard gave its nodes the bounded step, not the solution.
+        bool bounded = false;
     };
     mutable std::map<std::string, SolvedTree> last_production_solve_;
     /// The rate (control phase) a well of a solved tree can produce against

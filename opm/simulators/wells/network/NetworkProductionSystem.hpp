@@ -73,7 +73,20 @@ public:
     /// Tied: on its rate limit and its tubing at once -- see the residual.
     /// Cmpl: all three of a well's own limits as one complementarity row.
     /// Shut: its tubing cannot lift at this node pressure; q = 0.
-    enum class Control { Thp, Bhp, OilRate, Grup, Tied, Cmpl, Shut };
+    /// Pool: on its share of its controlling group's target (see Pool).
+    enum class Control { Thp, Bhp, OilRate, Grup, Tied, Cmpl, Shut, Pool };
+
+    /// The group-controlled wells of one controlling group and control mode.
+    /// Their mode rates (mode . q) add up to the target; each well's share is
+    /// its guide times the pool's multiplier, and a well whose own controls
+    /// allow less than its share drops out and leaves the rest to the others.
+    struct Pool
+    {
+        std::string name;
+        /// Weights of water, oil and gas in the mode rate: GRAT (0,0,1), LRAT (1,1,0), ...
+        std::array<Scalar, NP> mode{};
+        Scalar target = 0.0;
+    };
 
     struct Well
     {
@@ -122,6 +135,10 @@ public:
         /// Whether the node adds the well's lift gas to the stream, so a
         /// change of alq is a change of lift_gas too.
         bool node_adds_lift_gas = false;
+        /// The pool the well shares a group target in, -1 for none, and its
+        /// share at a multiplier of one: its group target, in the pool's mode.
+        int pool = -1;
+        Scalar pool_guide = 0.0;
     };
 
     ProductionSystem(const VFPProdProperties<Scalar>& props, const UnitSystem& units)
@@ -265,6 +282,47 @@ public:
     }
     Scalar chokeTarget(const int node) const { return node_choke_target_[node]; }
     void addWell(Well w) { wells_.push_back(std::move(w)); }
+    int addPool(Pool p) { pools_.push_back(std::move(p)); return numPools() - 1; }
+    void setPoolTarget(const int k, const Scalar target) { pools_[k].target = target; }
+    int numPools() const { return static_cast<int>(pools_.size()); }
+    const std::vector<Pool>& pools() const { return pools_; }
+
+    /// The well's rate in a pool's mode, and that rate's line in the bhp.
+    Scalar modeRate(const int k, const std::array<Scalar, NP>& q) const
+    {
+        Scalar m = 0.0;
+        for (int ph = 0; ph < NP; ++ph) { m += pools_[k].mode[ph] * q[ph]; }
+        return m;
+    }
+    Scalar modeIprA(const Well& w, const int k) const
+    {
+        Scalar a = 0.0;
+        for (int ph = 0; ph < NP; ++ph) { a += pools_[k].mode[ph] * w.ipr_a[ph]; }
+        return a;
+    }
+    Scalar modeIprB(const Well& w, const int k) const
+    {
+        Scalar b = 0.0;
+        for (int ph = 0; ph < NP; ++ph) { b += pools_[k].mode[ph] * w.ipr_b[ph]; }
+        return b;
+    }
+    /// A rate in the control phase as the pool's mode rate on the same
+    /// inflow line, and back. Unbounded stays unbounded.
+    Scalar cpToMode(const Well& w, const Scalar r) const
+    {
+        constexpr Scalar inf = std::numeric_limits<Scalar>::max();
+        if (r == inf || !(w.ipr_b[w.cp] < Scalar{0})) { return inf; }
+        const Scalar bhp = (r - w.ipr_a[w.cp]) / w.ipr_b[w.cp];
+        return std::max(modeIprA(w, w.pool) + modeIprB(w, w.pool) * bhp, Scalar{0});
+    }
+    Scalar modeToCp(const Well& w, const Scalar m) const
+    {
+        constexpr Scalar inf = std::numeric_limits<Scalar>::max();
+        const Scalar b = modeIprB(w, w.pool);
+        if (m == inf || !(b < Scalar{0})) { return inf; }
+        const Scalar bhp = (m - modeIprA(w, w.pool)) / b;
+        return std::max(ipr(w, w.cp, bhp), Scalar{0});
+    }
     void setTerminalPressure(const Scalar p) { terminal_pressure_ = p; }
     Scalar terminalPressure() const { return terminal_pressure_; }
     void setRateScale(const Scalar s) { rate_scale_ = s; }
@@ -313,12 +371,28 @@ public:
             if (wells_[w].pinned) {
                 controls_[w] = Control::OilRate;
             }
+            if (wells_[w].pool >= 0) {
+                controls_[w] = Control::Pool;
+            }
+        }
+        pool_scale_.assign(pools_.size(), Scalar{0});
+        for (int k = 0; k < numPools(); ++k) {
+            pool_scale_[k] = std::max(pools_[k].target * Scalar{0.01},
+                                      unit::convert::from(1.0, unit::cubic(unit::meter) / unit::day));
         }
     }
 
     int numNodes() const { return static_cast<int>(nodes_.size()) - 1; }
     int numWells() const override { return static_cast<int>(wells_.size()); }
-    int size() const override { return 4 * numNodes() + 4 * numWells() + 1; }
+    int size() const override { return 4 * numNodes() + 4 * numWells() + 1 + numPools(); }
+    int poolIdx(const int k) const { return lambdaIdx() + 1 + k; }
+    bool anyOnPool(const int k) const
+    {
+        for (int w = 0; w < numWells(); ++w) {
+            if (wells_[w].pool == k && controls_[w] == Control::Pool) { return true; }
+        }
+        return false;
+    }
 
     const std::vector<Node>& nodes() const { return nodes_; }
     const std::vector<Well>& wells() const { return wells_; }
@@ -334,6 +408,7 @@ public:
         case Control::Tied:    return 'C';
         case Control::Cmpl:    return 'M';
         case Control::Shut:    return 'S';
+        case Control::Pool:    return 'P';
         }
         return '?';
     }
@@ -602,6 +677,10 @@ public:
                 control = (well.ipr_b[well.cp] < Scalar{0}) ? q[well.cp] / rate_scale_
                                                       : (bhp - well.bhp_limit) / pressure_scale_;
                 break;
+            case Control::Pool:
+                control = (modeRate(well.pool, q) - well.pool_guide * x[poolIdx(well.pool)])
+                        / pool_scale_[well.pool];
+                break;
             case Control::Tied: {
                 // The well is at its rate limit with the tubing only just
                 // passing it: rate slack a = limit - q and tubing slack
@@ -624,6 +703,22 @@ public:
                        != controls_.end();
         r[lambdaIdx()] = grouped() && any ? (produced - group_target_) / rate_scale_
                                           : (x[lambdaIdx()] - lambda0()) / rate_scale_;
+        // A pool's wells deliver its target whatever control each ended on;
+        // with none of them on their share the multiplier is free, so pin it.
+        for (int k = 0; k < numPools(); ++k) {
+            if (!anyOnPool(k)) {
+                r[poolIdx(k)] = x[poolIdx(k)] - Scalar{1};
+                continue;
+            }
+            Scalar total = 0.0;
+            for (int w = 0; w < wells; ++w) {
+                if (wells_[w].pool != k) { continue; }
+                std::array<Scalar, NP> q{};
+                for (int ph = 0; ph < NP; ++ph) { q[ph] = x[qwIdx(w, ph)]; }
+                total += modeRate(k, q);
+            }
+            r[poolIdx(k)] = (total - pools_[k].target) / pool_scale_[k];
+        }
         return r;
     }
 
@@ -710,6 +805,29 @@ public:
 
         const auto share = shareByGuide(guides(), inGroup(), own, group_target_);
 
+        // Each pool's target divided as the group would: by target, with the
+        // wells whose own controls allow less than their share taken out and
+        // their shortfall spread over the rest. Done in the pool's mode, on
+        // each well's inflow line, and handed back in its control phase.
+        std::vector<Scalar> pool_share(n, unbounded);
+        for (int k = 0; k < numPools(); ++k) {
+            std::vector<Scalar> g(n, Scalar{0}), own_mode(n, unbounded);
+            std::vector<char> in(n, 0);
+            for (int w = 0; w < n; ++w) {
+                const auto& well = wells_[w];
+                if (well.pool != k || well.pinned || well.shut) { continue; }
+                in[w] = 1;
+                g[w] = well.pool_guide;
+                own_mode[w] = cpToMode(well, own[w]);
+            }
+            const auto s = shareByGuide(g, in, own_mode, pools_[k].target);
+            for (int w = 0; w < n; ++w) {
+                if (in[w] && s[w] < unbounded) {
+                    pool_share[w] = modeToCp(wells_[w], s[w]);
+                }
+            }
+        }
+
         for (int w = 0; w < n; ++w) {
             const auto& well = wells_[w];
             if (well.pinned) {
@@ -746,6 +864,9 @@ public:
             if (grouped() && well.in_group) {
                 consider(Control::Grup, share[w]);
             }
+            if (well.pool >= 0) {
+                consider(Control::Pool, pool_share[w]);
+            }
             // A control is overtaken by a margin, not by rounding. A well that
             // sits exactly where its tubing passes its own rate limit -- which
             // is where a choke puts the marginal well -- would otherwise flip
@@ -775,6 +896,7 @@ public:
                     // under a 6000 choke target: dump_prod_1112).
                     cmpl_[w] = well.shut ? 2
                         : hasTubing(well) && !well.pinned && !(grouped() && well.in_group)
+                              && well.pool < 0
                         ? (dead ? 2 : 1) : 0;
                 }
             }
@@ -820,6 +942,9 @@ public:
             if (well.oil_rate_limit > Scalar{0}) {
                 q_oil = std::min(q_oil, well.oil_rate_limit);
             }
+            if (well.pool >= 0) {
+                q_oil = std::min(q_oil, modeToCp(well, well.pool_guide));
+            }
             if (well.pinned) {
                 q_oil = well.oil_rate_limit;
             } else if (complementarity_ && well.q_start > Scalar{0}) {
@@ -854,6 +979,9 @@ public:
             }
         }
         x[lambdaIdx()] = lambda0();
+        for (int k = 0; k < numPools(); ++k) {
+            x[poolIdx(k)] = Scalar{1};
+        }
         // A choke starts closed if the guess already carries more oil than the
         // target; updateControls() settles it from the wells' allowances.
         for (int n = 1; n <= numNodes(); ++n) {
@@ -1247,6 +1375,12 @@ public:
                 if (well.ipr_b[well.cp] < Scalar{0}) { add(row, qwIdx(w, wells_[w].cp), 1.0, rate_scale_); }
                 else { add(row, bhpIdx(w), 1.0, pressure_scale_); }
                 break;
+            case Control::Pool:
+                for (int ph = 0; ph < NP; ++ph) {
+                    add(row, qwIdx(w, ph), pools_[well.pool].mode[ph], pool_scale_[well.pool]);
+                }
+                add(row, poolIdx(well.pool), -well.pool_guide, pool_scale_[well.pool]);
+                break;
             case Control::Tied: {
                 std::array<Scalar, NP> q{};
                 for (int ph = 0; ph < NP; ++ph) { q[ph] = x[qwIdx(w, ph)]; }
@@ -1274,6 +1408,18 @@ public:
         }
         if (!(grouped() && any_grup)) {
             add(lambdaIdx(), lambdaIdx(), 1.0, rate_scale_);
+        }
+        for (int k = 0; k < numPools(); ++k) {
+            if (!anyOnPool(k)) {
+                J(poolIdx(k), poolIdx(k)) += Scalar{1};
+                continue;
+            }
+            for (int w = 0; w < wells; ++w) {
+                if (wells_[w].pool != k) { continue; }
+                for (int ph = 0; ph < NP; ++ph) {
+                    add(poolIdx(k), qwIdx(w, ph), pools_[k].mode[ph], pool_scale_[k]);
+                }
+            }
         }
         return J;
     }
@@ -1316,6 +1462,8 @@ private:
     mutable std::vector<char> cmpl_dead_;
     mutable std::vector<Scalar> cmpl_alive_p_;   // lowest node pressure seen alive at
     std::vector<Well> wells_;
+    std::vector<Pool> pools_;
+    std::vector<Scalar> pool_scale_;
     std::vector<std::vector<int>> children_;
     std::vector<std::vector<int>> wells_at_;
     std::vector<Control> controls_;
@@ -1349,7 +1497,12 @@ void write(const ProductionSystem<Scalar>& system, const std::vector<Scalar>& gu
            << w.ipr_b[0] << ' ' << w.ipr_b[1] << ' ' << w.ipr_b[2] << ' '
            << w.bhp_limit << ' ' << w.oil_rate_limit << ' ' << w.in_group << ' ' << w.guide << ' '
            << w.efficiency << ' ' << w.vfp_dp << ' ' << w.pinned << ' ' << w.dead_above << ' '
-           << w.lift_gas << ' ' << w.node_adds_lift_gas << ' ' << w.q_start << ' ' << w.shut << '\n';
+           << w.lift_gas << ' ' << w.node_adds_lift_gas << ' ' << w.q_start << ' ' << w.shut << ' '
+           << w.pool << ' ' << w.pool_guide << ' ' << w.cp << '\n';
+    }
+    for (const auto& p : system.pools()) {
+        os << "pool " << p.name << ' ' << p.mode[0] << ' ' << p.mode[1] << ' ' << p.mode[2] << ' '
+           << p.target << '\n';
     }
     os << "guess";
     for (const auto p : guess) { os << ' ' << p; }
@@ -1386,7 +1539,15 @@ readProduction(std::istream& is, const VFPProdProperties<Scalar>& props, const U
             w.in_group = in_group != 0; w.pinned = pinned != 0; w.node_adds_lift_gas = adds != 0;
             in >> w.q_start;             // older dumps: stays 0
             int shut = 0; in >> shut; w.shut = shut != 0;
+            int pool = -1, cp = 1; Scalar pool_guide = 0.0;
+            if (in >> pool >> pool_guide >> cp) {   // older dumps: no pool, oil
+                w.pool = pool; w.pool_guide = pool_guide; w.cp = cp;
+            }
             system.addWell(std::move(w));
+        } else if (tag == "pool") {
+            typename ProductionSystem<Scalar>::Pool p;
+            in >> p.name >> p.mode[0] >> p.mode[1] >> p.mode[2] >> p.target;
+            system.addPool(std::move(p));
         } else if (tag == "guess") { Scalar v; while (in >> v) { guess.push_back(v); } }
     }
     system.finish();
