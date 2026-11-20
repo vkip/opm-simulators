@@ -703,10 +703,17 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         Scalar bhp_limit, oil_rate_limit, efficiency;
         bool node_adds_lift_gas, node_is_choke, under_glo;
         Scalar water_rate_limit, gas_rate_limit;
+        /// The deck's rate limits that are in force (WCONPROD/WELTARG), as
+        /// ORAT, WRAT, GRAT, LRAT; zero where the well has none.
+        std::array<Scalar, 4> limits;
         /// The deck's rate limit in phase cp (water 0, oil 1, gas 2).
         Scalar rateLimit(const int cp) const
         { return cp == 1 ? oil_rate_limit : (cp == 2 ? gas_rate_limit : water_rate_limit); }
     };
+    // Water, oil, gas weights of the rate a mode limits; ORAT, WRAT, GRAT, LRAT.
+    constexpr std::array<std::array<Scalar, 3>, 4> limit_modes{{
+        {0, 1, 0}, {1, 0, 0}, {0, 0, 1}, {1, 1, 0}}};
+    const auto& group_names = schedule.groupNames(reportStepIdx);
     std::vector<Candidate> candidates;
     for (const auto& name : schedule.wellNames(reportStepIdx)) {
         const auto& well = schedule.getWell(name, reportStepIdx);
@@ -727,6 +734,9 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             return giveUp(fmt::format("{} is under gas lift optimisation", name));
         }
         const auto controls = well.productionControls(summary_state);
+        auto limitIf = [&](const Well::ProducerCMode mode, const double rate) {
+            return (controls.hasControl(mode) && rate > 0.0) ? static_cast<Scalar>(rate) : Scalar{0};
+        };
         candidates.push_back({name, index.at(well.groupName()), controls.vfp_table_number,
                               static_cast<Scalar>(controls.bhp_limit),
                               static_cast<Scalar>(controls.oil_rate),
@@ -734,7 +744,11 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                               network.node(well.groupName()).add_gas_lift_gas(),
                               network.node(well.groupName()).as_choke(), under_glo,
                               static_cast<Scalar>(controls.water_rate),
-                              static_cast<Scalar>(controls.gas_rate)});
+                              static_cast<Scalar>(controls.gas_rate),
+                              {limitIf(Well::ProducerCMode::ORAT, controls.oil_rate),
+                               limitIf(Well::ProducerCMode::WRAT, controls.water_rate),
+                               limitIf(Well::ProducerCMode::GRAT, controls.gas_rate),
+                               limitIf(Well::ProducerCMode::LRAT, controls.liquid_rate)}});
     }
     if (candidates.empty()) {
         return giveUp("no producers hang off it");
@@ -742,8 +756,10 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
 
     // Per candidate: present, usable, three ipr_a, three ipr_b, current rate
     // in the control phase, on group, efficiency scaling, alq, tubing-table
-    // correction, current thp, control mode, control phase.
-    constexpr int kEntries = 16;
+    // correction, current thp, control mode, control phase, and the well's
+    // group target: value, the group's control mode, 1 + the controlling
+    // group's index in the schedule's group names (0 for none).
+    constexpr int kEntries = 19;
     std::vector<Scalar> shared(candidates.size() * kEntries, 0.0);
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const auto it = local.find(candidates[i].name);
@@ -806,6 +822,15 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         }
         e[13] = ws.thp;
         e[14] = static_cast<Scalar>(ws.production_cmode);
+        const auto& gt = ws.use_group_target_fallback ? ws.group_target_fallback : ws.group_target;
+        if (gt.has_value()) {
+            const auto g = std::find(group_names.begin(), group_names.end(), gt->group_name);
+            if (g != group_names.end()) {
+                e[16] = gt->target_value;
+                e[17] = static_cast<Scalar>(gt->production_cmode);
+                e[18] = static_cast<Scalar>(1 + std::distance(group_names.begin(), g));
+            }
+        }
     }
     well_model_.comm().sum(shared.data(), shared.size());
 
@@ -830,6 +855,68 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 || (c.under_glo && this->gaslift_network_response_)
                 || (e[9] > Scalar{0} && use_group_target);
         });
+
+    // --network-newton-free-wells / --network-newton-group-rows: a well's rate
+    // limits as one limit in its control phase, on its inflow line -- exact in
+    // the system, whose inflow is that line -- and, on group control, either
+    // its group target the same way or its place in its controlling group's
+    // pool. Nothing for a well on RESV or a group mode the system cannot
+    // express; it is pinned as before.
+    const bool free_wells = this->network_free_wells_ || this->network_group_rows_;
+    using FreeLimit = std::tuple<Scalar, int, Scalar, int>;   // limit, pool mode, pool target, pool group
+    constexpr Scalar unbounded = std::numeric_limits<Scalar>::max();
+    std::map<long, int> pool_of;
+    std::map<int, Scalar> pool_targets;
+    int free_count = 0;
+    auto free_rate_limit = [&](const typename Sys::Well& w, const Candidate& c,
+                               const Scalar* e) -> std::optional<FreeLimit> {
+        const auto cmode = static_cast<Well::ProducerCMode>(e[14]);
+        if (cmode == Well::ProducerCMode::RESV || !(w.ipr_b[w.cp] < Scalar{0})) {
+            return std::nullopt;
+        }
+        auto modeLine = [&](const std::array<Scalar, 3>& mode) {
+            Scalar a = 0.0, b = 0.0;
+            for (int ph = 0; ph < Sys::NP; ++ph) {
+                a += mode[ph] * w.ipr_a[ph];
+                b += mode[ph] * w.ipr_b[ph];
+            }
+            return std::pair{a, b};
+        };
+        auto toCp = [&](const std::array<Scalar, 3>& mode, const Scalar limit) {
+            const auto [a, b] = modeLine(mode);
+            if (!(b < Scalar{0})) {
+                return unbounded;      // the limited rate does not answer to the bhp
+            }
+            return std::max(Sys::ipr(w, w.cp, (limit - a) / b), Scalar{0});
+        };
+        Scalar limit = unbounded;
+        for (int i = 0; i < 4; ++i) {
+            if (c.limits[i] > Scalar{0}) {
+                limit = std::min(limit, toCp(limit_modes[i], c.limits[i]));
+            }
+        }
+        int pool_mode = -1, pool_group = -1;
+        Scalar pool_target = 0.0;
+        if (cmode == Well::ProducerCMode::GRUP) {
+            const auto gmode = static_cast<Group::ProductionCMode>(e[17]);
+            const int m = gmode == Group::ProductionCMode::ORAT ? 0
+                        : gmode == Group::ProductionCMode::WRAT ? 1
+                        : gmode == Group::ProductionCMode::GRAT ? 2
+                        : gmode == Group::ProductionCMode::LRAT ? 3 : -1;
+            if (m < 0 || !(e[18] > Scalar{0}) || !(e[16] > Scalar{0})
+                || !(modeLine(limit_modes[m]).second < Scalar{0})) {
+                return std::nullopt;
+            }
+            if (this->network_group_rows_ && e[8] > Scalar{0}) {
+                pool_mode = m;
+                pool_group = static_cast<int>(e[18]) - 1;
+                pool_target = e[16];
+            } else {
+                limit = std::min(limit, toCp(limit_modes[m], e[16]));
+            }
+        }
+        return FreeLimit{limit == unbounded ? Scalar{0} : limit, pool_mode, pool_target, pool_group};
+    };
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const Scalar* e = &shared[i * kEntries];
         if (e[0] <= Scalar{0}) {
@@ -915,6 +1002,29 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             w.in_group = true;
             w.oil_rate_limit = rate_limit;
             w.guide = current;
+        } else if (const auto fl = free_wells ? free_rate_limit(w, candidate, e) : std::optional<FreeLimit>{};
+                   fl.has_value()) {
+            // Held by the least of its tubing, its bhp limit, its own rate
+            // limits and its group target -- not pinned at the rate it has,
+            // which lets the solve put a node pressure under it that its
+            // tubing cannot lift against.
+            const auto [limit, pool_mode, pool_target, pool_group] = *fl;
+            w.oil_rate_limit = limit;
+            w.guide = std::max(current, limit);
+            if (pool_group >= 0) {
+                const long key = 16L * pool_group + static_cast<long>(e[17]);
+                auto [it, fresh] = pool_of.try_emplace(key, -1);
+                if (fresh) {
+                    it->second = system.addPool({fmt::format("{}/{}", group_names[pool_group],
+                                                             Group::ProductionCMode2String(
+                                                                 static_cast<Group::ProductionCMode>(e[17]))),
+                                                 limit_modes[pool_mode], Scalar{0}});
+                }
+                w.pool = it->second;
+                w.pool_guide = pool_target;
+                pool_targets[w.pool] += pool_target;
+            }
+            ++free_count;
         } else if (free_thp_wells && candidate.vfp_table > 0
                    && static_cast<Well::ProducerCMode>(e[14]) == Well::ProducerCMode::THP) {
             // A well on thp control under a network node is the one the solve
@@ -941,6 +1051,9 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     }
     if (use_group_target && group_target > Scalar{0}) {
         system.setGroupTarget(group_target);
+    }
+    for (const auto& [k, target] : pool_targets) {
+        system.setPoolTarget(k, target);
     }
     // With every well a pinned source and nothing to place, the system is the
     // relaxed evaluation with extra steps -- and a different path through the
@@ -977,7 +1090,11 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                                      w.bhp_limit, w.oil_rate_limit, w.guide, w.efficiency, w.vfp_dp,
                                      w.alq, w.lift_gas, w.dead_above,
                                      static_cast<Scalar>(w.pinned), static_cast<Scalar>(w.in_group),
-                                     static_cast<Scalar>(w.cp)});
+                                     static_cast<Scalar>(w.cp), static_cast<Scalar>(w.pool),
+                                     w.pool_guide});
+    }
+    for (const auto& pool : system.pools()) {
+        inputs.push_back(pool.target);
     }
     for (int n = 1; n <= system.numNodes(); ++n) {
         const auto& source = system.nodeSource(n);
@@ -986,6 +1103,9 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     }
     if (const auto it = last_production_solve_.find(root.name());
         it != last_production_solve_.end() && it->second.inputs == inputs) {
+        if (it->second.bounded) {
+            this->newton_bounded_nodes_.insert(it->second.order.begin(), it->second.order.end());
+        }
         return it->second.pressures;
     }
 
@@ -1050,8 +1170,39 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                                       : fmt::format("; controls {}", result.control_trace)));
     }
     OpmLog::debug(fmt::format("Network: solved the production network under {} simultaneously at "
-                              "report step {} in {} iterations.",
-                              root.name(), reportStepIdx, result.iterations));
+                              "report step {} in {} iterations ({} free wells, {} pools).",
+                              root.name(), reportStepIdx, result.iterations, free_count,
+                              system.numPools()));
+    // Safeguard: the wells are given the solved pressures at once only if
+    // every producer the well model has flowing can still lift against them.
+    // One that the solution leaves without a tubing crossing would be stopped
+    // by the well model, and the pressure it then leaves behind is not the one
+    // solved for -- the full step overshoots, the bounded one does not.
+    bool bounded = false;
+    if (this->network_safeguarded_step_ && this->newton_full_step_) {
+        std::string unlifted;
+        for (int w = 0; w < system.numWells(); ++w) {
+            const auto& well = system.wells()[w];
+            if (well.shut || !(well.q_start > Scalar{0}) || !Sys::hasTubing(well)) {
+                continue;
+            }
+            const Scalar p_old = guess[well.node];
+            const Scalar p_new = result.node_pressure[well.node];
+            if (p_new > p_old && system.thpPotential(well, p_new) <= Scalar{0}
+                && system.thpPotential(well, p_old) > Scalar{0}) {
+                unlifted += " " + well.name;
+            }
+        }
+        if (!unlifted.empty()) {
+            bounded = true;
+            for (const auto& name : order) {
+                this->newton_bounded_nodes_.insert(name);
+            }
+            OpmLog::debug(fmt::format("Network: bounded step under {} at report step {}: no tubing "
+                                      "crossing at the solved pressures for{}",
+                                      root.name(), reportStepIdx, unlifted));
+        }
+    }
     std::map<std::string, Scalar> pressures;
     for (std::size_t n = 0; n < order.size(); ++n) {
         pressures[order[n]] = result.node_pressure[n];
@@ -1070,7 +1221,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     }
     last_production_solve_[root.name()] = SolvedTree{
         std::move(inputs), pressures, order,
-        std::make_shared<const NetworkSolve::ProductionSystem<Scalar>>(system), std::move(predicted)};
+        std::make_shared<const NetworkSolve::ProductionSystem<Scalar>>(system), std::move(predicted),
+        bounded};
     return pressures;
 }
 
@@ -1092,7 +1244,7 @@ predictedWellState(const std::string& well,
         // Only a well the solution has on its tubing: that is the one whose
         // state the thp it is given determines.
         const int w = tree.system ? tree.system->wellIndex(well) : -1;
-        if (w < 0 || tree.system->control(w) != NetworkSolve::ProductionSystem<Scalar>::Control::Thp) {
+        if (tree.bounded || w < 0 || tree.system->control(w) != NetworkSolve::ProductionSystem<Scalar>::Control::Thp) {
             return false;
         }
         const auto& [q, b] = it->second;
@@ -1118,10 +1270,25 @@ wellBackpressureThp(const std::string& well,
                     const std::vector<Scalar>& surface_rates) const
 {
     const auto ref_it = this->backpressure_ref_.find(well);
-    if (ref_it == this->backpressure_ref_.end() || this->backpressure_step_ < 0) {
+    if (this->backpressure_step_ < 0) {
         return std::nullopt;
     }
-    const auto& ref = ref_it->second;
+    // A well that is not open (a shut well under test) is not in the branch
+    // rates: its reference is zero flow at its leaf.
+    std::optional<BackpressureRef> closed_ref;
+    if (ref_it == this->backpressure_ref_.end()) {
+        const auto& schedule = well_model_.schedule();
+        if (!schedule.hasWell(well, this->backpressure_step_)) {
+            return std::nullopt;
+        }
+        const auto& w = schedule.getWell(well, this->backpressure_step_);
+        if (!w.isProducer()) {
+            return std::nullopt;
+        }
+        closed_ref = BackpressureRef{w.groupName(),
+                                     static_cast<Scalar>(w.getEfficiencyFactor(/*network=*/true)), {}};
+    }
+    const auto& ref = closed_ref.has_value() ? *closed_ref : ref_it->second;
     const auto& network = well_model_.schedule()[this->backpressure_step_].network();
     if (!network.active() || !network.has_node(ref.node)) {
         return std::nullopt;
@@ -1426,6 +1593,7 @@ updatePressures(const int reportStepIdx,
     OPM_TIMEFUNCTION();
     this->newton_trees_attempted_ = 0;
     this->newton_trees_solved_ = 0;
+    this->newton_bounded_nodes_.clear();
     for (auto& invalid_nodes : this->domain_invalid_nodes_) {
         invalid_nodes.clear();
     }
@@ -1679,6 +1847,7 @@ updatePressures(const int reportStepIdx,
                     && (secant_for_production || solved_here
                         || network.domain != details::NetworkDomain::Production);
                 if (this->newton_full_step_ && solved_here && valid
+                    && this->newton_bounded_nodes_.count(name) == 0
                     && network.domain == details::NetworkDomain::Production) {
                     // The simultaneous solve has placed this node, consistently
                     // with the wells' inflow and tubing: give the wells its
