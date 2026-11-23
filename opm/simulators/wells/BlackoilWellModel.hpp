@@ -168,6 +168,11 @@ template<class Scalar> class WellContributions;
                 assemble(simulator_.timeStepSize());
             }
 
+            /// Whether the last attempt failed only to be redone with the
+            /// relaxed network update (same step size); clears it.
+            bool takeNetworkRelaxedRetry()
+            { return std::exchange(network_relaxed_retry_pending_, false); }
+
             void endIteration()
             { }
 
@@ -636,6 +641,8 @@ template<class Scalar> class WellContributions;
             bool network_balanced_{true};
             // The network update whose group active set was last applied.
             int applied_active_set_update_{-1};
+            // --network-newton-relaxed-retry failed the last attempt at this step.
+            bool network_relaxed_retry_pending_{false};
             double group_tree_balance_time_{0.0};
             long group_tree_balances_{0};
         public:

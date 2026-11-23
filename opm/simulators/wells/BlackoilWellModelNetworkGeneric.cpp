@@ -563,6 +563,9 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     if (!root.terminal_pressure().has_value()) {
         return giveUp(fmt::format("the tree under {} has no terminal pressure", root.name()));
     }
+    if (this->newton_relaxed_retry_ && this->newton_relaxed_time_ == this->network_shut_time_) {
+        return giveUp("the time step is redone with the relaxed update throughout");
+    }
     if (this->newton_max_failures_ > 0
         && this->newton_step_failures_[root.name()] >= this->newton_max_failures_) {
         return giveUp(fmt::format("{} solves of the tree under {} failed in this time step",
@@ -1593,7 +1596,11 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     this->newton_solve_time_ += solve_timer.stop();
     if (!result.converged) {
         ++this->newton_failed_solves_;
-        ++this->newton_step_failures_[root.name()];
+        if (++this->newton_step_failures_[root.name()] == this->newton_max_failures_
+            && this->newton_relaxed_retry_) {
+            this->newton_retry_requested_ = true;
+            this->newton_relaxed_time_ = this->network_shut_time_;
+        }
     }
     // OPM_NETWORK_DUMP_ALL=N writes the first N solved systems too, not only
     // the failures: a converged answer can still be the wrong root, and that
