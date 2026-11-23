@@ -972,7 +972,12 @@ run()
         auto substep_report = runSubStep_();
         markFirstSubStepAsFinished_();  // Needed for reservoir coupling
 
-        if (substep_report.converged || checkContinueOnUnconvergedSolution_(dt)) {
+        bool network_retry = false;
+        if constexpr (requires { solver_().model().wellModel().takeNetworkRelaxedRetry(); }) {
+            network_retry = solver_().model().wellModel().takeNetworkRelaxedRetry();
+        }
+
+        if (!network_retry && (substep_report.converged || checkContinueOnUnconvergedSolution_(dt))) {
             Dune::Timer perfTimer;
             perfTimer.start();
             // Pass substep to eclwriter for summary output
@@ -1036,6 +1041,17 @@ run()
             report += substep_report;
             this->substep_timer_.setLastStepFailed(true);
             checkTimeStepMaxRestartLimit_(restarts);
+
+            if (network_retry) {
+                // The network solver, not the step size, failed: same step, relaxed network update.
+                setTimeStep_(dt);
+                if (solverVerbose_()) {
+                    OpmLog::problem(fmt::format("{}\nTimestep retried at {} days\n", this->cause_of_failure_,
+                                                unit::convert::to(dt, unit::day)));
+                }
+                problem.setNextTimeStepSize(this->substep_timer_.currentStepLength());
+                continue;
+            }
 
             double new_time_step = restartFactor_() * dt;
             if (substep_report.time_step_rejected) {
