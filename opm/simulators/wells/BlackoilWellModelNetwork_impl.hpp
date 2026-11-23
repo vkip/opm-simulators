@@ -219,6 +219,8 @@ update(const bool mandatory_network_balance,
         this->useNetworkGroupRows(well_model_.param().network_newton_group_rows_);
         this->useNetworkSafeguardedStep(well_model_.param().network_newton_safeguarded_step_,
                                         well_model_.param().network_newton_safeguard_share_);
+        this->useNewtonMarginalShut(well_model_.param().network_newton_marginal_shut_);
+        this->useNewtonLineSearch(well_model_.param().network_newton_line_search_);
         this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
         this->useBalancerBackpressure(well_model_.param().network_group_tree_balancer_
                                       && well_model_.param().network_group_tree_balancer_backpressure_);
