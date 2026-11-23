@@ -206,6 +206,8 @@ update(const bool mandatory_network_balance,
         this->useNetworkGroupControl(well_model_.param().network_group_control_);
         this->useNetworkAutochoke(well_model_.param().network_autochoke_);
         this->setNewtonMaxFailures(well_model_.param().network_newton_max_failures_);
+        this->useNewtonRelaxedRetry(solver_mode == "newton"
+                                    && well_model_.param().network_newton_relaxed_retry_);
         this->setNewtonMaxIterations(well_model_.param().network_newton_max_iterations_);
         this->useNewtonFullStep(!well_model_.param().network_newton_damped_step_);
         // The BHP from the solution belongs to the THP the well is given only
@@ -281,6 +283,10 @@ update(const bool mandatory_network_balance,
                                       use_secant,
                                       secant_production);
             network_imbalance = comm.max(local_network_imbalance);
+            if (this->newton_relaxed_retry_ && comm.max(this->newton_retry_requested_ ? 1 : 0) > 0) {
+                // The step will be redone; balancing it further is wasted.
+                break;
+            }
             const auto& balance = well_model_.schedule()[episodeIdx].network_balance();
             constexpr Scalar relaxation_factor = 10.0;
             const Scalar tolerance =

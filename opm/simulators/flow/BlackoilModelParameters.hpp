@@ -168,6 +168,7 @@ struct NetworkPressureUpdateSecant { static constexpr auto value = "injection"; 
 struct NetworkSolver { static constexpr auto value = "fixedpoint"; };
 struct NetworkGroupControl { static constexpr bool value = false; };
 struct NetworkNewtonMaxFailures { static constexpr int value = 3; };
+struct NetworkNewtonRelaxedRetry { static constexpr bool value = false; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
 struct NetworkNewtonDampedStep { static constexpr bool value = false; };
 struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
@@ -414,6 +415,10 @@ public:
     /// Failed production network solves per tree and time step after which the
     /// rest of the step uses the relaxed update (--network-solver=newton; 0: no limit).
     int network_newton_max_failures_;
+
+    /// When that limit is reached, fail the time step and redo it with the
+    /// relaxed update from its start instead of finishing it with it.
+    bool network_newton_relaxed_retry_;
 
     /// Maximum Newton iterations in one simultaneous network solve.
     int network_newton_max_iterations_;

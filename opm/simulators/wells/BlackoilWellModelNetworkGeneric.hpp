@@ -267,6 +267,12 @@ public:
     void useNetworkGroupControl(const bool on) { network_group_control_ = on; }
     void useNetworkAutochoke(const bool on) { network_autochoke_ = on; }
     void setNewtonMaxFailures(const int n) { newton_max_failures_ = n; }
+    /// See --network-newton-relaxed-retry.
+    void useNewtonRelaxedRetry(const bool on) { newton_relaxed_retry_ = on; }
+    bool newtonRelaxedRetry() const { return newton_relaxed_retry_; }
+    /// A production solve on this rank reached the failure limit since the last clear.
+    bool newtonRetryRequested() const { return newton_retry_requested_; }
+    void clearNewtonRetryRequest() { newton_retry_requested_ = false; }
     void setNewtonMaxIterations(const int n) { newton_max_iterations_ = n; }
     /// Give the wells the solved production node pressures at once (default),
     /// rather than a step bounded by the bracketing/secant update. Injection
@@ -567,6 +573,11 @@ protected:
     /// Fail fast: after this many failed production solves of a tree in one
     /// time step, the rest of the step uses the relaxed update (0: no limit).
     int newton_max_failures_ = 0;
+    bool newton_relaxed_retry_ = false;
+    mutable bool newton_retry_requested_ = false;
+    /// Start of the time step being redone with the relaxed update; every
+    /// attempt at a step starting there skips the simultaneous solve.
+    mutable std::optional<double> newton_relaxed_time_;
     int newton_max_iterations_ = 50;
     int newton_trees_attempted_ = 0;
     int newton_trees_solved_ = 0;
