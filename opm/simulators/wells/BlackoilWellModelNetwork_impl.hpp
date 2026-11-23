@@ -220,6 +220,7 @@ update(const bool mandatory_network_balance,
         this->useNetworkSafeguardedStep(well_model_.param().network_newton_safeguarded_step_,
                                         well_model_.param().network_newton_safeguard_share_);
         this->useNewtonMarginalShut(well_model_.param().network_newton_marginal_shut_);
+        this->useNewtonCliffShut(well_model_.param().network_newton_cliff_shut_);
         this->useNewtonLineSearch(well_model_.param().network_newton_line_search_);
         this->useNewtonGroupActiveSet(solver_mode == "newton"
                                       && well_model_.param().network_newton_group_active_set_);

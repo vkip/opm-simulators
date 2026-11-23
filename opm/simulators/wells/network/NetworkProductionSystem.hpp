@@ -363,6 +363,7 @@ public:
         cmpl_alive_p_.assign(wells_.size(), std::numeric_limits<Scalar>::max());
         cmpl_decided_ = false;
         marginal_.clear();
+        cliff_.clear();
         controls_.assign(wells_.size(), Control::Thp);
         for (std::size_t w = 0; w < wells_.size(); ++w) {
             if (!hasTubing(wells_[w])) {
@@ -861,6 +862,21 @@ public:
                     continue;
                 }
             }
+            if (cliff_shut_) {
+                if (cliff_.size() != static_cast<std::size_t>(n)) {
+                    cliff_.assign(n, 0);
+                    for (int v = 0; v < n; ++v) {
+                        const auto& wv = wells_[v];
+                        const Scalar pv = wv.node == 0 ? terminal_pressure_ : x[pIdx(wv.node)];
+                        cliff_[v] = hasTubing(wv) && !wv.pinned && !wv.shut && thpCliff(wv, pv);
+                    }
+                }
+                if (cliff_[w]) {
+                    changed |= (controls_[w] != Control::Shut);
+                    controls_[w] = Control::Shut;
+                    continue;
+                }
+            }
             auto wanted = (thp[w] < unbounded) ? Control::Thp : Control::Bhp;
             Scalar smallest = thp[w];
             Scalar current_allows = unbounded;
@@ -1235,6 +1251,29 @@ public:
     /// node it cannot lift at; on its thp row it 2-cycles. 0 off.
     void setMarginalShut(const Scalar fraction) { marginal_shut_ = fraction; }
 
+    /// Shut, for the whole solve, a free well whose thp crossing at the starting
+    /// node pressure is a jump of its tubing curve (liquid loading, or phases
+    /// running out along a linear inflow) and not a root: no rate satisfies its
+    /// thp row there, and the Newton bounces across the jump. The well model
+    /// stops such a well too.
+    void setCliffShut(const bool on) { cliff_shut_ = on; }
+
+    /// Whether the crossing thpPotential() finds at p is a jump rather than a root.
+    bool thpCliff(const Well& well, const Scalar p) const
+    {
+        const Scalar q = thpPotential(well, p);
+        if (!(q > Scalar{0}) || q == std::numeric_limits<Scalar>::max()) {
+            return false;
+        }
+        const Scalar bhp = (q - well.ipr_a[well.cp]) / well.ipr_b[well.cp];
+        std::array<Scalar, NP> qp{};
+        for (int ph = 0; ph < NP; ++ph) {
+            qp[ph] = std::max(ipr(well, ph, bhp), Scalar{0});
+        }
+        return std::abs(bhp - (tableBhp(well.vfp_table, p, qp, well.alq) - well.vfp_dp))
+            > Scalar{0.5} * unit::barsa;
+    }
+
     static Scalar fb(const Scalar u, const Scalar v) { return u + v - std::sqrt(u * u + v * v); }
     /// d fb / du and d fb / dv; the generalised derivative at the origin.
     static std::array<Scalar, 2> dfb(const Scalar u, const Scalar v)
@@ -1482,6 +1521,8 @@ private:
     std::vector<char> cmpl_;            // on the complementarity row this solve
     bool cmpl_decided_ = false;
     Scalar marginal_shut_ = 0.0;
+    bool cliff_shut_ = false;
+    std::vector<char> cliff_;           // shut by setCliffShut() this solve; empty until decided
     std::vector<char> marginal_;        // shut by setMarginalShut() this solve; empty until decided
     /// Died during this solve -- the scan found no crossing at some iterate
     /// -- and stays shut for the rest of it. Reviving with the pressure the
