@@ -443,10 +443,11 @@ namespace Opm
             return false;
         }
         bool changed = false;
-        if (iog == IndividualOrGroup::Individual) {
+        if (iog == IndividualOrGroup::Individual
+            || (iog == IndividualOrGroup::Both && this->group_control_by_network_)) {
             changed = this->checkIndividualConstraints(ws, summaryState, deferred_logger);
         } else if (iog == IndividualOrGroup::Group) {
-            changed = this->checkGroupConstraints(
+            changed = !this->group_control_by_network_ && this->checkGroupConstraints(
                 groupStateHelper, schedule, summaryState, true, well_state
             );
         } else {
@@ -640,7 +641,8 @@ namespace Opm
                     if (! (isGroupControl && !this->param_.check_group_constraints_inner_well_iterations_)) {
                         changed = this->checkIndividualConstraints(ws, summary_state, deferred_logger, inj_controls, prod_controls);
                     }
-                    if (hasGroupControl && this->param_.check_group_constraints_inner_well_iterations_) {
+                    if (hasGroupControl && this->param_.check_group_constraints_inner_well_iterations_
+                        && !this->group_control_by_network_) {
                         changed = changed || this->checkGroupConstraints(
                             groupStateHelper, schedule, summary_state, false, well_state
                         );
