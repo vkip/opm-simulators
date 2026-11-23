@@ -1997,11 +1997,22 @@ namespace Opm {
         bool changed_well_group = false;
         const Group& fieldGroup = this->schedule().getGroup("FIELD", episodeIdx);
         // --network-newton-group-active-set: the last network solve decided the
-        // groups' controls and which wells are held at their group shares.
+        // groups' controls and which wells are held at their group shares.  Each
+        // decision is applied once; until the next one the wells it covers only
+        // check their own limits.
         const auto* active_set = param_.network_newton_group_active_set_
             ? this->network_.currentGroupActiveSet() : nullptr;
-        const bool active_set_changed = active_set != nullptr
-            && this->applyNetworkGroupActiveSet_(*active_set, deferred_logger);
+        if (param_.network_newton_group_active_set_) {
+            for (const auto& well : well_container_) {
+                well->setGroupControlDecidedByNetwork(active_set != nullptr
+                                                      && active_set->wells.count(well->name()) > 0);
+            }
+        }
+        bool active_set_changed = false;
+        if (active_set != nullptr && active_set->update != this->applied_active_set_update_) {
+            this->applied_active_set_update_ = active_set->update;
+            active_set_changed = this->applyNetworkGroupActiveSet_(*active_set, deferred_logger);
+        }
         // --group-switch-on-balanced-network: the rates of an unbalanced network
         // iteration are transient; from the last NUPCOL iteration on, check anyway.
         const bool check_groups = active_set == nullptr

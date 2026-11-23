@@ -207,6 +207,12 @@ public:
     //! well switches, also before NUPCOL iterations.
     void setLogAllControlSwitches(const bool value) { this->log_all_control_switches_ = value; }
 
+    //! The production network solve decides whether the well is held at its
+    //! group share (--network-newton-group-active-set); its own group
+    //! constraint checks are then skipped.
+    void setGroupControlDecidedByNetwork(const bool value) { this->group_control_by_network_ = value; }
+    bool groupControlDecidedByNetwork() const { return this->group_control_by_network_; }
+
     //! \param ws Well state
     //! \param simulationTime Simulation time
     //! \param writeMessageToOPMLog True to write message to the OPM log
@@ -631,6 +637,8 @@ protected:
     // the master exchanges network pressures with the slave, see
     // BlackoilWellModelRescoup::receiveMasterGroupNodePressuresFromMaster().
     bool log_all_control_switches_ = false;
+
+    bool group_control_by_network_ = false;
 
     bool changed_to_open_this_step_ = true;
 
