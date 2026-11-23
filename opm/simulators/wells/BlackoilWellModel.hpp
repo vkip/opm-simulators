@@ -626,6 +626,8 @@ template<class Scalar> class WellContributions;
 
             // A flag to tell the convergence report whether we need to take another newton step
             bool network_needs_more_balancing_force_another_newton_iteration_{false};
+            // Whether the last network update left the node pressures balanced (or solved).
+            bool network_balanced_{true};
             double group_tree_balance_time_{0.0};
             long group_tree_balances_{0};
         public:

@@ -782,6 +782,35 @@ namespace Opm
             }
         };
 
+        // --network-reopen-flowing-point: at a node whose flow has stopped the
+        // node pressure is its branch's at zero flow, which no well lifts
+        // against. Test the well instead where its own flow would put the node.
+        this->flowing_reopen_thp_.reset();
+        if (this->param_.network_reopen_flowing_point_ && this->isProducer() && has_thp_limit
+            && this->getDynamicThpLimit().has_value() && this->network_chain_thp_function_) {
+            const auto saved_ws = ws;
+            const auto saved_status = this->wellStatus_;
+            const auto saved_operability = this->operability_status_;
+            const Scalar node_thp = this->getTHPConstraint(summary_state);
+            std::optional<Scalar> flowing;
+            if (!estimateOperableBhp(simulator, simulator.timeStepSize(), groupStateHelper_copy,
+                                     summary_state, well_state_copy).has_value()) {
+                flowing = flowingNetworkThp(simulator, groupStateHelper_copy, summary_state, well_state_copy);
+            }
+            ws = saved_ws;
+            this->wellStatus_ = saved_status;
+            this->operability_status_ = saved_operability;
+            updatePrimaryVariables(groupStateHelper_copy);
+            if (flowing.has_value()) {
+                deferred_logger.debug(fmt::format("    {}: no stable point at its node pressure {:.3f} bar; "
+                                                  "testing it at {:.3f} bar, where its own flow puts the node",
+                                                  this->name(), node_thp / unit::barsa,
+                                                  *flowing / unit::barsa));
+                this->setDynamicThpLimit(*flowing);
+                this->flowing_reopen_thp_ = *flowing;
+            }
+        }
+
         // --well-test-network-precheck: a producer whose thp limit is its
         // network node's pressure is first asked the cheap question the full
         // test ends on when it fails -- is there a stable operating point at
@@ -1337,6 +1366,98 @@ namespace Opm
                                           thp0 / unit::barsa, (*g0 - thp0) / unit::barsa,
                                           lo / unit::barsa,
                                           gl.has_value() ? gap / unit::barsa : -1.0));
+    }
+
+    template<typename TypeTag>
+    std::optional<typename WellInterface<TypeTag>::Scalar>
+    WellInterface<TypeTag>::
+    flowingNetworkThp(const Simulator& simulator,
+                      const GroupStateHelperType& groupStateHelper,
+                      const SummaryState& summary_state,
+                      WellStateType& well_state)
+    {
+        if (!this->isProducer() || !this->network_chain_thp_function_
+            || !this->wellHasTHPConstraints(summary_state) || !this->getDynamicThpLimit().has_value()) {
+            return std::nullopt;
+        }
+        auto& deferred_logger = groupStateHelper.deferredLogger();
+        const auto saved_limit = this->getDynamicThpLimit();
+        const Scalar thp0 = this->getTHPConstraint(summary_state);
+        const Scalar thp_lo = std::max(Scalar{0.25} * thp0, Scalar{1} * unit::barsa);
+        auto done = [&](const std::optional<Scalar> thp, const std::string& why) {
+            this->setDynamicThpLimit(saved_limit);
+            deferred_logger.debug(fmt::format("    {} flowing-point search from {:.3f} bar: {}",
+                                              this->name(), thp0 / unit::barsa, why));
+            return thp;
+        };
+        if (!(thp0 > thp_lo)) {
+            return done(std::nullopt, "node pressure too low to search below");
+        }
+        // An inflow to search with: the well solved where its tubing needs the
+        // least, at the lowest THP searched.
+        this->setDynamicThpLimit(thp_lo);
+        if (!estimateOperableBhp(simulator, simulator.timeStepSize(), groupStateHelper,
+                                 summary_state, well_state).has_value()) {
+            return done(std::nullopt, fmt::format("no stable point even at {:.3f} bar", thp_lo / unit::barsa));
+        }
+        auto& ws = well_state.well(this->index_of_well_);
+        const auto ipr_a = ws.implicit_ipr_a;
+        const auto ipr_b = ws.implicit_ipr_b;
+        // h(thp) = node pressure for the stable rate at thp, minus thp; nullopt
+        // where the well has no stable point at thp.
+        auto h = [&](const Scalar thp) -> std::optional<Scalar> {
+            this->setDynamicThpLimit(thp);
+            auto rates = ws.surface_rates;
+            this->adaptRatesForVFP(rates);
+            const auto bhp = WellBhpThpCalculator(*this).estimateStableBhp(
+                well_state, this->well_ecl_, rates, this->getRefDensity(), summary_state);
+            if (!bhp.has_value()) {
+                return std::nullopt;
+            }
+            std::vector<Scalar> q(ipr_a.size());
+            for (std::size_t p = 0; p < q.size(); ++p) {
+                q[p] = std::min(ipr_b[p] * *bhp - ipr_a[p], Scalar{0});
+            }
+            const auto g = this->network_chain_thp_function_(q);
+            if (!g.has_value()) {
+                return std::nullopt;
+            }
+            return *g - thp;
+        };
+        // Scan down from the node pressure for where the node falls below the
+        // THP (the well's flow lowers it enough), then on to where it is back
+        // above: the stable flowing equilibrium is that second crossing.
+        constexpr int samples = 40;
+        const Scalar step = (thp0 - thp_lo) / samples;
+        std::optional<Scalar> below;           // lowest THP seen with h <= 0
+        for (int k = 1; k <= samples; ++k) {
+            const Scalar thp = thp0 - k * step;
+            const auto hk = h(thp);
+            if (!hk.has_value()) {
+                if (below.has_value()) {
+                    break;
+                }
+                continue;
+            }
+            if (*hk <= Scalar{0}) {
+                below = thp;
+                continue;
+            }
+            if (!below.has_value()) {
+                continue;
+            }
+            Scalar lo = thp, hi = *below;
+            for (int it = 0; it < 20; ++it) {
+                const Scalar mid = Scalar{0.5} * (lo + hi);
+                const auto hm = h(mid);
+                (hm.has_value() && *hm > Scalar{0} ? lo : hi) = mid;
+            }
+            return done(hi, fmt::format("flowing point at {:.3f} bar", hi / unit::barsa));
+        }
+        if (below.has_value()) {
+            return done(below, fmt::format("node below the THP down to {:.3f} bar", *below / unit::barsa));
+        }
+        return done(std::nullopt, "the well's own flow does not lower its node below its THP");
     }
 
     template<typename TypeTag>

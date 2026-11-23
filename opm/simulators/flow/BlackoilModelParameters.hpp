@@ -181,6 +181,15 @@ struct NetworkNewtonSafeguardedStep { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonSafeguardShare { static constexpr Scalar value = 0.1; };
 struct WellTestNetworkPrecheck { static constexpr bool value = false; };
+struct NetworkReopenFlowingPoint { static constexpr bool value = false; };
+struct NetworkHoldDyingNodes { static constexpr bool value = false; };
+template<class Scalar>
+struct NetworkNewtonMarginalShut { static constexpr Scalar value = 0.0; };
+struct NetworkNewtonLineSearch { static constexpr bool value = false; };
+struct NetworkKeepFlowingProducers { static constexpr bool value = false; };
+template<class Scalar>
+struct GroupSwitchTolerance { static constexpr Scalar value = 0.0; };
+struct GroupSwitchOnBalancedNetwork { static constexpr bool value = false; };
 struct NetworkAutochoke { static constexpr bool value = false; };
 struct NetworkAutochokeBracketSamples { static constexpr int value = 300; };
 struct NetworkComplementarity { static constexpr bool value = false; };
@@ -443,6 +452,25 @@ public:
     /// Skip the full well test of a producer under a production network when
     /// a cheap check finds no operable point at its node pressure.
     bool well_test_network_precheck_;
+    /// Test a producer whose node pressure leaves it no stable point at the
+    /// node pressure its own flow would give, and start its node there.
+    bool network_reopen_flowing_point_;
+    /// Keep a node whose flow dies within a time step at its last converged
+    /// pressure for the rest of that step.
+    bool network_hold_dying_nodes_;
+    /// Newton network solve: shut wells whose tubing allows less than this
+    /// fraction of their current rate at the start pressure; 0 off.
+    Scalar network_newton_marginal_shut_;
+    /// Newton network solve: backtracking line search instead of the full step.
+    bool network_newton_line_search_;
+    /// Do not shut a producer that flows at the end of a time step only because
+    /// it fails the THP operability check at its network node pressure.
+    bool network_keep_flowing_producers_;
+    /// Relative band around production rate targets for switching groups and
+    /// wells onto them, and for releasing groups from them; 0 off.
+    Scalar group_switch_tolerance_;
+    /// Check group controls only on rates from a balanced (or solved) network.
+    bool group_switch_on_balanced_network_;
 
     /// Path prefix for writing network systems that fail to converge; empty off.
     std::string network_dump_failures_;

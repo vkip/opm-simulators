@@ -370,6 +370,18 @@ updateWellTestState(const SingleWellState<Scalar, IndexTraits>& ws,
         // solve reopens it when the network pressure allows) instead of shutting it.
         deferred_logger.debug("Injector " + this->name() + " cannot operate at the current "
                               "network THP; kept stopped, not shut.");
+    } else if (this->isProducer() && this->param_.network_keep_flowing_producers_
+               && this->getDynamicThpLimit().has_value()
+               && this->operability_status_.operable_under_only_bhp_limit
+               && this->operability_status_.solvable
+               && !this->operability_status_.has_negative_potentials
+               && ws.status == WellStatus::OPEN
+               && std::any_of(ws.surface_rates.begin(), ws.surface_rates.end(),
+                              [](const Scalar q) { return q < Scalar{0}; })) {
+        // It flows, so it operates; the THP check failed at the network node
+        // pressure, which moves with the other wells' rates.
+        deferred_logger.debug("Producer " + this->name() + " fails the THP operability check at "
+                              "its network node pressure but is flowing; kept open, not shut.");
     } else {
         // updating well test state based on physical (THP/BHP) limits.
         well_test.updateWellTestStatePhysical(simulationTime, writeMessageToOPMLog, wellTestState, deferred_logger);

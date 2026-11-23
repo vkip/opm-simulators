@@ -36,12 +36,15 @@
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 
 #include <array>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
+#include <vector>
 
 namespace Opm {
     class Schedule;
@@ -184,7 +187,32 @@ public:
         for (auto& u : pressure_updaters_) {
             u.clear();
         }
+        this->hold_.clear();
+        this->hold_logged_.clear();
+        if (!this->hold_dying_nodes_) {
+            return;
+        }
+        const auto prod = details::domainIndex(details::NetworkDomain::Production);
+        const auto& pressures = this->last_valid_domain_node_pressures_[prod];
+        for (const auto& [name, bd] : this->last_valid_domain_branch_data_[prod]) {
+            const auto p = pressures.find(name);
+            const Scalar liquid = std::abs(bd.oil_rate) + std::abs(bd.water_rate);
+            const Scalar gas = std::abs(bd.gas_rate);
+            if (p != pressures.end() && p->second > Scalar{0} && (liquid > Scalar{0} || gas > Scalar{0})) {
+                this->hold_[name] = HoldRef{p->second, liquid, gas};
+            }
+        }
     }
+
+    /// See --network-hold-dying-nodes; takes effect at the next beginTimeStep().
+    void useHoldDyingNodes(const bool on) { hold_dying_nodes_ = on; }
+
+    /// --network-reopen-flowing-point: start each production node in \p local
+    /// (node, THP, liquid and gas rate of the wells re-opened there) at the
+    /// lowest THP a well was re-opened at, where it is below the node's
+    /// pressure. Collective.
+    void seedNodePressures(int reportStepIdx,
+                           const std::vector<std::tuple<std::string, Scalar, Scalar, Scalar>>& local);
 
     /// Fill the production node/branch values (GPR, GPRB, ..., with the converged
     /// pressures recomputed from the current rates) and the gas/water injection
@@ -256,6 +284,9 @@ public:
     void useNetworkGroupRows(const bool on) { network_group_rows_ = on; }
     void useNetworkSafeguardedStep(const bool on, const Scalar share)
     { network_safeguarded_step_ = on; network_safeguard_share_ = share; }
+    /// See --network-newton-marginal-shut and --network-newton-line-search.
+    void useNewtonMarginalShut(const Scalar fraction) { newton_marginal_shut_ = fraction; }
+    void useNewtonLineSearch(const bool on) { newton_line_search_ = on; }
 
     /// The last production solve's rates (opm's signed active-phase rates) and
     /// bhp for a well it has on THP control; false if no solve covers it so.
@@ -270,8 +301,10 @@ public:
     /// down the branch chain from the uppermost fixed-pressure node, that this
     /// well's rate change alone causes. nullopt where it cannot be evaluated (no snapshot of the well,
     /// an autochoke or invalid node on the chain, a missing branch).
+    /// \p chain_only skips the solved-network response of --network-backpressure-group-aware.
     std::optional<Scalar> wellBackpressureThp(const std::string& well,
-                                              const std::vector<Scalar>& surface_rates) const;
+                                              const std::vector<Scalar>& surface_rates,
+                                              bool chain_only = false) const;
 
     /// Set the group-tree balancer's limit of every well in the last solved
     /// production trees to what that well can produce at its node's solved
@@ -433,6 +466,18 @@ protected:
     bool network_group_rows_ = false;
     bool network_safeguarded_step_ = false;
     Scalar network_safeguard_share_ = 0.0;
+    Scalar newton_marginal_shut_ = 0.0;
+    bool newton_line_search_ = false;
+    /// --network-hold-dying-nodes: per production node, the pressure to hold
+    /// it at this time step if its flow dies, and the liquid and gas rates it
+    /// had (the last converged ones, or those of the wells re-opened there).
+    struct HoldRef { Scalar pressure; Scalar liquid; Scalar gas; };
+    bool hold_dying_nodes_ = false;
+    std::map<std::string, HoldRef> hold_;
+    std::set<std::string> hold_logged_;
+    /// Holds \p name at its HoldRef pressure if its flow has died and
+    /// \p computed_pressure is above it; true if it did.
+    bool holdDyingNode_(const std::string& name, Scalar& computed_pressure, int reportStepIdx);
     /// Nodes of trees whose solution the safeguard did not give the wells at
     /// once in the current pressure update.
     mutable std::set<std::string> newton_bounded_nodes_;
