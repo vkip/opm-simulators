@@ -1996,11 +1996,18 @@ namespace Opm {
         size_t iter = 0;
         bool changed_well_group = false;
         const Group& fieldGroup = this->schedule().getGroup("FIELD", episodeIdx);
+        // --network-newton-group-active-set: the last network solve decided the
+        // groups' controls and which wells are held at their group shares.
+        const auto* active_set = param_.network_newton_group_active_set_
+            ? this->network_.currentGroupActiveSet() : nullptr;
+        const bool active_set_changed = active_set != nullptr
+            && this->applyNetworkGroupActiveSet_(*active_set, deferred_logger);
         // --group-switch-on-balanced-network: the rates of an unbalanced network
         // iteration are transient; from the last NUPCOL iteration on, check anyway.
-        const bool check_groups = !param_.group_switch_on_balanced_network_ || this->network_balanced_
-            || !simulator_.problem().iterationContext().withinNupcol(this->schedule()[episodeIdx].nupcol() - 1);
-        if (!check_groups) {
+        const bool check_groups = active_set == nullptr
+            && (!param_.group_switch_on_balanced_network_ || this->network_balanced_
+                || !simulator_.problem().iterationContext().withinNupcol(this->schedule()[episodeIdx].nupcol() - 1));
+        if (!check_groups && active_set == nullptr) {
             deferred_logger.debug("Group controls not checked: the network is not balanced yet");
         }
         // Check group individual constraints.
@@ -2067,7 +2074,75 @@ namespace Opm {
         // update wsolvent fraction for REIN wells
         this->updateWsolvent(fieldGroup, episodeIdx,  this->nupcolWellState());
 
-        return changed_well_group;
+        return changed_well_group || active_set_changed;
+    }
+
+
+    template<typename TypeTag>
+    bool
+    BlackoilWellModel<TypeTag>::
+    applyNetworkGroupActiveSet_(const typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::GroupActiveSet& set,
+                                DeferredLogger& deferred_logger)
+    {
+        const int episodeIdx = simulator_.episodeIndex();
+        auto& group_state = this->groupState();
+        bool changed = false;
+        for (const auto& [gname, decided] : set.groups) {
+            if (!this->schedule().hasGroup(gname, episodeIdx)) {
+                continue;
+            }
+            auto mode = decided;
+            if (mode == Group::ProductionCMode::FLD
+                && !this->schedule().getGroup(gname, episodeIdx).productionGroupControlAvailable()) {
+                mode = Group::ProductionCMode::NONE;
+            }
+            const auto current = group_state.production_control(gname);
+            const bool both_free = (current == Group::ProductionCMode::NONE || current == Group::ProductionCMode::FLD)
+                && (mode == Group::ProductionCMode::NONE || mode == Group::ProductionCMode::FLD);
+            if (current != mode && !(both_free && mode == Group::ProductionCMode::NONE)) {
+                group_state.production_control(gname, mode);
+                changed = true;
+                if (this->terminal_output_) {
+                    deferred_logger.debug(fmt::format("Network: group {} from {} to {} (network solve)", gname,
+                                                      Group::ProductionCMode2String(current),
+                                                      Group::ProductionCMode2String(mode)));
+                }
+            }
+        }
+        const auto& summary_state = this->summaryState();
+        std::vector<int> released;
+        for (std::size_t i = 0; i < well_container_.size(); ++i) {
+            const auto& well = well_container_[i];
+            const auto it = set.wells.find(well->name());
+            if (it == set.wells.end()) {
+                continue;
+            }
+            auto& ws = this->wellState().well(well->indexOfWell());
+            if (ws.status != WellStatus::OPEN) {
+                continue;
+            }
+            if (it->second && ws.production_cmode != Well::ProducerCMode::GRUP) {
+                ws.production_cmode = Well::ProducerCMode::GRUP;
+                changed = true;
+            } else if (!it->second && ws.production_cmode == Well::ProducerCMode::GRUP) {
+                ws.production_cmode = well->wellHasTHPConstraints(summary_state)
+                    ? Well::ProducerCMode::THP : Well::ProducerCMode::BHP;
+                released.push_back(static_cast<int>(i));
+                changed = true;
+            }
+        }
+        changed = this->comm().max(static_cast<int>(changed)) > 0;
+        if (changed) {
+            this->updateAndCommunicate(episodeIdx);
+            OPM_BEGIN_PARALLEL_TRY_CATCH()
+            for (const int i : released) {
+                well_container_[i]->updateWellStateWithTarget(simulator_, this->groupStateHelper(),
+                                                                this->wellState());
+            }
+            OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::applyNetworkGroupActiveSet_ failed: ",
+                                       simulator_.gridView().comm())
+        }
+        return changed;
     }
 
 
