@@ -24,6 +24,7 @@
 #define OPM_BLACKOILWELLMODEL_NETWORK_GENERIC_HEADER_INCLUDED
 
 #include <opm/input/eclipse/EclipseState/Phase.hpp>
+#include <opm/input/eclipse/Schedule/Group/Group.hpp>
 #include <opm/input/eclipse/Schedule/Network/ExtNetwork.hpp>
 #include <opm/input/eclipse/Schedule/ScheduleTypes.hpp>
 
@@ -288,6 +289,25 @@ public:
     void useNewtonMarginalShut(const Scalar fraction) { newton_marginal_shut_ = fraction; }
     void useNewtonLineSearch(const bool on) { newton_line_search_ = on; }
 
+    /// What --network-newton-group-active-set decided in a production solve:
+    /// each production group's control mode (NONE, FLD or the rate mode on
+    /// which it is at its target), and per well whether it is held at its
+    /// group share. The same on every rank.
+    struct GroupActiveSet
+    {
+        std::map<std::string, Group::ProductionCMode> groups;
+        std::map<std::string, bool> wells;
+        int update = -1;
+    };
+    void useNewtonGroupActiveSet(const bool on) { newton_group_active_set_ = on; }
+    void setGroupSwitchTolerance(const Scalar tol) { group_switch_tolerance_ = tol; }
+    /// The set from the current pressure update; nullopt if none was decided in it.
+    const GroupActiveSet* currentGroupActiveSet() const
+    {
+        return (group_active_set_.has_value() && group_active_set_->update == pressure_update_)
+            ? &*group_active_set_ : nullptr;
+    }
+
     /// The last production solve's rates (opm's signed active-phase rates) and
     /// bhp for a well it has on THP control; false if no solve covers it so.
     bool predictedWellState(const std::string& well,
@@ -468,6 +488,9 @@ protected:
     Scalar network_safeguard_share_ = 0.0;
     Scalar newton_marginal_shut_ = 0.0;
     bool newton_line_search_ = false;
+    bool newton_group_active_set_ = false;
+    Scalar group_switch_tolerance_ = 0.0;
+    mutable std::optional<GroupActiveSet> group_active_set_;
     /// --network-hold-dying-nodes: per production node, the pressure to hold
     /// it at this time step if its flow dies, and the liquid and gas rates it
     /// had (the last converged ones, or those of the wells re-opened there).
@@ -502,6 +525,8 @@ protected:
         /// Per well: nonlinear over linear pressure response, for wells large
         /// enough to need it.
         std::map<std::string, Scalar> secant;
+        /// --network-newton-group-active-set: what this solve decided.
+        std::optional<GroupActiveSet> active_set;
     };
     mutable std::map<std::string, SolvedTree> last_production_solve_;
     /// The change of \p leaf's pressure when \p delta (network-weighted, by

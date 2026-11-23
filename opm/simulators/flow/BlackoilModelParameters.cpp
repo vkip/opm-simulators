@@ -140,6 +140,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_keep_flowing_producers_ = Parameters::Get<Parameters::NetworkKeepFlowingProducers>();
     group_switch_tolerance_ = Parameters::Get<Parameters::GroupSwitchTolerance<Scalar>>();
     group_switch_on_balanced_network_ = Parameters::Get<Parameters::GroupSwitchOnBalancedNetwork>();
+    network_newton_group_active_set_ = Parameters::Get<Parameters::NetworkNewtonGroupActiveSet>();
     network_autochoke_ = Parameters::Get<Parameters::NetworkAutochoke>();
     network_autochoke_bracket_samples_ = Parameters::Get<Parameters::NetworkAutochokeBracketSamples>();
     network_complementarity_ = Parameters::Get<Parameters::NetworkComplementarity>();
@@ -409,6 +410,14 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "with --network-solver=newton, simultaneously solved) network, except from the last "
          "NUPCOL iteration on, so groups are not switched on the transient rates of a network "
          "iteration");
+    Parameters::Register<Parameters::NetworkNewtonGroupActiveSet>
+        ("Let the simultaneous production network solve decide the production groups' controls: "
+         "every well is solved on its own limits, the groups' rate targets (ORAT, WRAT, GRAT, "
+         "LRAT) are shared out by guide rate down the group tree from the solved rates, the "
+         "wells given less than they deliver are held at their shares and the network solved "
+         "again until the shares settle. The groups found on their targets and the wells held "
+         "are then put on group control, the others released, instead of the group switching "
+         "of the well model (--network-solver=newton only)");
     Parameters::Register<Parameters::NetworkAutochoke>
         ("Solve autochoke nodes inside the simultaneous network solve: the node pressure "
          "becomes the group's common thp and is raised until the oil through the node meets "

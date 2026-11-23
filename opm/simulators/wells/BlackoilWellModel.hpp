@@ -288,6 +288,12 @@ template<class Scalar> class WellContributions;
 
             void updateAndCommunicate(const int reportStepIdx);
 
+            /// --network-newton-group-active-set: put the groups and wells on the
+            /// controls the last network solve found; true if any changed.
+            bool applyNetworkGroupActiveSet_(
+                const typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::GroupActiveSet& set,
+                DeferredLogger& deferred_logger);
+
             bool updateGroupControls(const Group& group,
                                     DeferredLogger& deferred_logger,
                                     const int reportStepIdx);
