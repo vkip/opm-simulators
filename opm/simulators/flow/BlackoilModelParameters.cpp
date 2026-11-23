@@ -136,6 +136,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_reopen_flowing_point_ = Parameters::Get<Parameters::NetworkReopenFlowingPoint>();
     network_hold_dying_nodes_ = Parameters::Get<Parameters::NetworkHoldDyingNodes>();
     network_newton_marginal_shut_ = Parameters::Get<Parameters::NetworkNewtonMarginalShut<Scalar>>();
+    network_newton_cliff_shut_ = Parameters::Get<Parameters::NetworkNewtonCliffShut>();
     network_newton_line_search_ = Parameters::Get<Parameters::NetworkNewtonLineSearch>();
     network_keep_flowing_producers_ = Parameters::Get<Parameters::NetworkKeepFlowingProducers>();
     group_switch_tolerance_ = Parameters::Get<Parameters::GroupSwitchTolerance<Scalar>>();
@@ -395,6 +396,11 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::NetworkNewtonLineSearch>
         ("Backtrack the Newton step of the simultaneous production network solve until the "
          "residual falls (--network-solver=newton only)");
+    Parameters::Register<Parameters::NetworkNewtonCliffShut>
+        ("In the simultaneous production network solve, shut a free well for the solve when its "
+         "thp crossing at the starting node pressure is a jump of its tubing curve (liquid "
+         "loading, phases running out) rather than a root, so no rate satisfies its thp "
+         "control there (--network-solver=newton only)");
     Parameters::Register<Parameters::NetworkKeepFlowingProducers>
         ("Do not shut (WTEST reason P) a producer under a production network that is still "
          "flowing at the end of a time step and fails only the THP part of the operability "

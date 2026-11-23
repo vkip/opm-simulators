@@ -1101,6 +1101,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     system.setAnalyticJacobian(analytic_jacobian_);
     system.setComplementarity(network_complementarity_);
     system.setMarginalShut(this->newton_marginal_shut_);
+    system.setCliffShut(this->newton_cliff_shut_);
     system.finish();
 
     // --network-newton-group-active-set: the production groups above the
