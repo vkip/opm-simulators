@@ -287,6 +287,7 @@ public:
     { network_safeguarded_step_ = on; network_safeguard_share_ = share; }
     /// See --network-newton-marginal-shut and --network-newton-line-search.
     void useNewtonMarginalShut(const Scalar fraction) { newton_marginal_shut_ = fraction; }
+    void useNewtonCliffShut(const bool on) { newton_cliff_shut_ = on; }
     void useNewtonLineSearch(const bool on) { newton_line_search_ = on; }
 
     /// What --network-newton-group-active-set decided in a production solve:
@@ -487,6 +488,7 @@ protected:
     bool network_safeguarded_step_ = false;
     Scalar network_safeguard_share_ = 0.0;
     Scalar newton_marginal_shut_ = 0.0;
+    bool newton_cliff_shut_ = false;
     bool newton_line_search_ = false;
     bool newton_group_active_set_ = false;
     Scalar group_switch_tolerance_ = 0.0;

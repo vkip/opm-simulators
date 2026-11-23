@@ -185,6 +185,7 @@ struct NetworkReopenFlowingPoint { static constexpr bool value = false; };
 struct NetworkHoldDyingNodes { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonMarginalShut { static constexpr Scalar value = 0.0; };
+struct NetworkNewtonCliffShut { static constexpr bool value = false; };
 struct NetworkNewtonLineSearch { static constexpr bool value = false; };
 struct NetworkKeepFlowingProducers { static constexpr bool value = false; };
 template<class Scalar>
@@ -462,6 +463,8 @@ public:
     /// Newton network solve: shut wells whose tubing allows less than this
     /// fraction of their current rate at the start pressure; 0 off.
     Scalar network_newton_marginal_shut_;
+    /// Newton network solve: shut wells whose thp crossing is a jump of the tubing curve.
+    bool network_newton_cliff_shut_;
     /// Newton network solve: backtracking line search instead of the full step.
     bool network_newton_line_search_;
     /// Do not shut a producer that flows at the end of a time step only because
