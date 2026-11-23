@@ -133,6 +133,13 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_newton_safeguarded_step_ = Parameters::Get<Parameters::NetworkNewtonSafeguardedStep>();
     network_newton_safeguard_share_ = Parameters::Get<Parameters::NetworkNewtonSafeguardShare<Scalar>>();
     well_test_network_precheck_ = Parameters::Get<Parameters::WellTestNetworkPrecheck>();
+    network_reopen_flowing_point_ = Parameters::Get<Parameters::NetworkReopenFlowingPoint>();
+    network_hold_dying_nodes_ = Parameters::Get<Parameters::NetworkHoldDyingNodes>();
+    network_newton_marginal_shut_ = Parameters::Get<Parameters::NetworkNewtonMarginalShut<Scalar>>();
+    network_newton_line_search_ = Parameters::Get<Parameters::NetworkNewtonLineSearch>();
+    network_keep_flowing_producers_ = Parameters::Get<Parameters::NetworkKeepFlowingProducers>();
+    group_switch_tolerance_ = Parameters::Get<Parameters::GroupSwitchTolerance<Scalar>>();
+    group_switch_on_balanced_network_ = Parameters::Get<Parameters::GroupSwitchOnBalancedNetwork>();
     network_autochoke_ = Parameters::Get<Parameters::NetworkAutochoke>();
     network_autochoke_bracket_samples_ = Parameters::Get<Parameters::NetworkAutochokeBracketSamples>();
     network_complementarity_ = Parameters::Get<Parameters::NetworkComplementarity>();
@@ -371,6 +378,37 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "cheaply whether it has a stable operating point at its node pressure (and, with "
          "--network-backpressure-operability, against its own back-pressure); if not, the "
          "well is not re-opened without the full test");
+    Parameters::Register<Parameters::NetworkReopenFlowingPoint>
+        ("When a stopped producer under a production network has no stable operating point at "
+         "its node pressure, test it instead at the node pressure its own flow would give (the "
+         "self-consistent point down the branch chain, the rest of the network held fixed); if "
+         "it is re-opened, its node starts the time step at that pressure");
+    Parameters::Register<Parameters::NetworkHoldDyingNodes>
+        ("Keep a production network node whose flow stops within a time step (all its wells "
+         "stopped) at its pressure from the last converged time step for the rest of that step, "
+         "instead of the pressure of its branch at zero flow, so its wells can come back");
+    Parameters::Register<Parameters::NetworkNewtonMarginalShut<Scalar>>
+        ("In the simultaneous production network solve, shut a free well whose tubing allows "
+         "less than this fraction of its current rate at the starting node pressure; 0 off "
+         "(--network-solver=newton only)");
+    Parameters::Register<Parameters::NetworkNewtonLineSearch>
+        ("Backtrack the Newton step of the simultaneous production network solve until the "
+         "residual falls (--network-solver=newton only)");
+    Parameters::Register<Parameters::NetworkKeepFlowingProducers>
+        ("Do not shut (WTEST reason P) a producer under a production network that is still "
+         "flowing at the end of a time step and fails only the THP part of the operability "
+         "check at its node pressure -- typically a group-controlled well kept off THP control "
+         "by WVFPEXP; it stays open instead");
+    Parameters::Register<Parameters::GroupSwitchTolerance<Scalar>>
+        ("Relative band around production rate targets: a group (or a well, on its group's "
+         "share) is switched onto a rate target only when its rate exceeds the target by this "
+         "fraction, and a group on a rate target is not released at the end of a time step "
+         "while its rate is within this fraction below it; 0 off");
+    Parameters::Register<Parameters::GroupSwitchOnBalancedNetwork>
+        ("Check production and injection group controls only on rates from a balanced (or, "
+         "with --network-solver=newton, simultaneously solved) network, except from the last "
+         "NUPCOL iteration on, so groups are not switched on the transient rates of a network "
+         "iteration");
     Parameters::Register<Parameters::NetworkAutochoke>
         ("Solve autochoke nodes inside the simultaneous network solve: the node pressure "
          "becomes the group's common thp and is raised until the oil through the node meets "

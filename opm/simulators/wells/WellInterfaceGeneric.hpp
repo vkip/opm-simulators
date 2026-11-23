@@ -127,6 +127,11 @@ public:
     using NetworkThpFunction = std::function<std::optional<Scalar>(const std::vector<Scalar>&)>;
     void setNetworkThpFunction(NetworkThpFunction f) { network_thp_function_ = std::move(f); }
     bool hasNetworkThpFunction() const { return static_cast<bool>(network_thp_function_); }
+    /// The same evaluated down the branch chain only (no solved-network
+    /// response): exact in the well's own rate, for a search over it.
+    void setNetworkChainThpFunction(NetworkThpFunction f) { network_chain_thp_function_ = std::move(f); }
+    /// The node pressure the well was re-opened at by --network-reopen-flowing-point.
+    std::optional<Scalar> flowingReopenThp() const { return flowing_reopen_thp_; }
     std::optional<Scalar> getDynamicThpLimit() const;
     void setDynamicThpLimit(const std::optional<Scalar> thp_limit);
     void updatePerforatedCell(std::vector<bool>& is_cell_perforated);
@@ -595,6 +600,8 @@ protected:
     Scalar wsolvent_;
     std::optional<Scalar> dynamic_thp_limit_;
     NetworkThpFunction network_thp_function_;
+    NetworkThpFunction network_chain_thp_function_;
+    std::optional<Scalar> flowing_reopen_thp_;
     /// Set when a re-open trial of the well failed in the current local solve.
     bool reopen_trial_failed_ = false;
 

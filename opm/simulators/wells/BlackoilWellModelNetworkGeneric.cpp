@@ -1078,6 +1078,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     }
     system.setAnalyticJacobian(analytic_jacobian_);
     system.setComplementarity(network_complementarity_);
+    system.setMarginalShut(this->newton_marginal_shut_);
     system.finish();
 
     // Everything the solve depends on. Inside a sub-loop the wells are frozen
@@ -1121,7 +1122,9 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
 
     Dune::Timer solve_timer;
     solve_timer.start();
-    const auto result = NetworkSolve::solve(system, guess, this->solveParams(), NetworkSolve::FullStep{});
+    const auto result = this->newton_line_search_
+        ? NetworkSolve::solve(system, guess, this->solveParams(), NetworkSolve::LineSearch{})
+        : NetworkSolve::solve(system, guess, this->solveParams(), NetworkSolve::FullStep{});
     this->newton_solve_time_ += solve_timer.stop();
     ++this->newton_solves_;
     if (!result.converged) {
@@ -1314,7 +1317,8 @@ template<typename Scalar, typename IndexTraits>
 std::optional<Scalar>
 BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
 wellBackpressureThp(const std::string& well,
-                    const std::vector<Scalar>& surface_rates) const
+                    const std::vector<Scalar>& surface_rates,
+                    const bool chain_only) const
 {
     const auto ref_it = this->backpressure_ref_.find(well);
     if (this->backpressure_step_ < 0) {
@@ -1383,7 +1387,7 @@ wellBackpressureThp(const std::string& well,
     if (chain.size() == 1) {
         return leaf->second;         // the leaf itself is held
     }
-    if (this->backpressure_group_aware_ && this->newton_solver_) {
+    if (this->backpressure_group_aware_ && this->newton_solver_ && !chain_only) {
         if (const auto dp = this->solvedNetworkResponse_(well, ref.node, delta)) {
             return leaf->second + *dp;
         }
@@ -2088,6 +2092,13 @@ updatePressures(const int reportStepIdx,
                     // what is computed from it before this update is not stale.
                     continue;
                 }
+                if (network.domain == details::NetworkDomain::Production
+                    && this->holdDyingNode_(name, computed_pressure, reportStepIdx)) {
+                    // Not part of the imbalance: its wells either come back at
+                    // the held pressure or stay stopped for the rest of the step.
+                    this->invalidNodes(network.domain).erase(name);
+                    continue;
+                }
                 if (previous_domain_pressures.count(name) <= 0) {
                     if (std::abs(computed_pressure) > network_imbalance) {
                         network_imbalance = std::abs(computed_pressure);
@@ -2428,6 +2439,85 @@ imposeWellThpLimit(WellInterfaceGeneric<Scalar,IndexTraits>& well, const Scalar 
 {
     well.setDynamicThpLimit(limit);
     well_model_.wellState().well(well.indexOfWell()).network_thp_limit = limit;
+}
+
+template<typename Scalar, typename IndexTraits>
+bool BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+holdDyingNode_(const std::string& name, Scalar& computed_pressure, const int reportStepIdx)
+{
+    const auto h = this->hold_.find(name);
+    if (h == this->hold_.end() || !(computed_pressure > h->second.pressure)) {
+        return false;
+    }
+    Scalar liquid = 0.0, gas = 0.0;
+    const auto& branches = this->branchData(details::NetworkDomain::Production);
+    if (const auto b = branches.find(name); b != branches.end()) {
+        liquid = std::abs(b->second.oil_rate) + std::abs(b->second.water_rate);
+        gas = std::abs(b->second.gas_rate);
+    }
+    // Lift gas a node adds can outlast its wells' liquid; judge oil nodes on liquid.
+    constexpr Scalar dead = 0.01;
+    const bool dying = h->second.liquid > Scalar{0} ? liquid <= dead * h->second.liquid
+                                                    : gas <= dead * h->second.gas;
+    if (!dying) {
+        return false;
+    }
+    if (this->hold_logged_.insert(name).second) {
+        OpmLog::debug(fmt::format("Network: holding node {} at {:.3f} bar for the rest of the time step "
+                                  "at report step {}: its flow stopped, and at zero flow its branch "
+                                  "gives {:.3f} bar",
+                                  name, h->second.pressure / unit::barsa, reportStepIdx,
+                                  computed_pressure / unit::barsa));
+    }
+    computed_pressure = h->second.pressure;
+    return true;
+}
+
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+seedNodePressures(const int reportStepIdx,
+                  const std::vector<std::tuple<std::string, Scalar, Scalar, Scalar>>& local)
+{
+    const auto& network = well_model_.schedule()[reportStepIdx].network();
+    if (!network.active()) {
+        return;
+    }
+    const auto names = network.node_names();
+    const std::size_t n = names.size();
+    constexpr Scalar none = std::numeric_limits<Scalar>::max();
+    std::vector<Scalar> thp(n, none), liquid(n, Scalar{0}), gas(n, Scalar{0});
+    for (const auto& [node, p, l, g] : local) {
+        const auto it = std::find(names.begin(), names.end(), node);
+        if (it == names.end()) {
+            continue;
+        }
+        const auto i = static_cast<std::size_t>(std::distance(names.begin(), it));
+        thp[i] = std::min(thp[i], p);
+        liquid[i] = std::max(liquid[i], l);
+        gas[i] = std::max(gas[i], g);
+    }
+    const auto& comm = well_model_.comm();
+    comm.min(thp.data(), n);
+    comm.max(liquid.data(), n);
+    comm.max(gas.data(), n);
+
+    auto& pressures = this->nodePressures(details::NetworkDomain::Production);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!(thp[i] < none)) {
+            continue;
+        }
+        const auto it = pressures.find(names[i]);
+        if (it != pressures.end() && thp[i] < it->second) {
+            OpmLog::debug(fmt::format("Network: node {} starts the time step at {:.3f} bar, where the "
+                                      "flow of the wells re-opened there puts it (was {:.3f} bar)",
+                                      names[i], thp[i] / unit::barsa, it->second / unit::barsa));
+            it->second = thp[i];
+        }
+        if (this->hold_dying_nodes_) {
+            this->hold_.insert_or_assign(names[i], HoldRef{thp[i], liquid[i], gas[i]});
+        }
+    }
+    this->syncLegacyProductionState_();
 }
 
 template <typename Scalar, typename IndexTraits>

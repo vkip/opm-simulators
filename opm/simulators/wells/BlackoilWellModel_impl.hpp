@@ -360,7 +360,10 @@ namespace Opm {
 
         this->switched_prod_groups_.clear();
         this->switched_inj_groups_.clear();
+        this->network_.useHoldDyingNodes(param_.network_hold_dying_nodes_);
         this->network_.beginTimeStep();
+        this->groupStateHelper().setSwitchTolerance(param_.group_switch_tolerance_);
+        this->network_balanced_ = true;
 
         if (this->wellStructureChangedDynamically_) {
             // Something altered the well structure/topology.  Possibly
@@ -673,6 +676,9 @@ namespace Opm {
                                             const double simulationTime,
                                             DeferredLogger& deferred_logger)
     {
+        // --network-reopen-flowing-point: per well re-opened below its node
+        // pressure, its node, that THP and its network-weighted liquid and gas.
+        std::vector<std::tuple<std::string, Scalar, Scalar, Scalar>> seeds;
         for (const std::string& well_name : this->getWellsForTesting(timeStepIdx, simulationTime)) {
             const Well& wellEcl = this->schedule().getWell(well_name, timeStepIdx);
             if (wellEcl.getStatus() == Well::Status::SHUT)
@@ -703,13 +709,18 @@ namespace Opm {
             }
 
             this->network_.initializeWell(*well);
-            if (param_.network_backpressure_operability_ && well->isProducer()) {
-                const auto& prod_network = this->schedule()[timeStepIdx].network();
-                if (prod_network.active() && prod_network.has_node(wellEcl.groupName())) {
-                    well->setNetworkThpFunction([this, well_name](const std::vector<Scalar>& rates) {
-                        return this->network_.wellBackpressureThp(well_name, rates);
-                    });
-                }
+            const auto& prod_network = this->schedule()[timeStepIdx].network();
+            const bool under_network = well->isProducer() && prod_network.active()
+                && prod_network.has_node(wellEcl.groupName());
+            if (param_.network_backpressure_operability_ && under_network) {
+                well->setNetworkThpFunction([this, well_name](const std::vector<Scalar>& rates) {
+                    return this->network_.wellBackpressureThp(well_name, rates);
+                });
+            }
+            if (param_.network_reopen_flowing_point_ && under_network) {
+                well->setNetworkChainThpFunction([this, well_name](const std::vector<Scalar>& rates) {
+                    return this->network_.wellBackpressureThp(well_name, rates, /*chain_only=*/true);
+                });
             }
 
             try {
@@ -729,8 +740,24 @@ namespace Opm {
                                            "Exception message: {}"), wellEcl.name(), e.what());
                 deferred_logger.warning("WELL_TESTING_FAILED", msg);
             }
+            if (const auto thp = well->flowingReopenThp();
+                thp.has_value() && !this->wellTestState().well_is_closed(well_name)) {
+                const auto& ws = this->wellState().well(well_name);
+                const auto& pu = this->phaseUsage();
+                auto rate = [&](const int canonical) {
+                    const int a = pu.canonicalToActivePhaseIdx(canonical);
+                    return a >= 0 ? std::max(-ws.surface_rates[a], Scalar{0}) : Scalar{0};
+                };
+                const Scalar eff = wellEcl.getEfficiencyFactor(/*network=*/true);
+                seeds.emplace_back(wellEcl.groupName(), *thp,
+                                   eff * (rate(IndexTraits::oilPhaseIdx) + rate(IndexTraits::waterPhaseIdx)),
+                                   eff * rate(IndexTraits::gasPhaseIdx));
+            }
             // The tested well is a temporary; keep its solve statistics.
             addSolveStats(*well);
+        }
+        if (param_.network_reopen_flowing_point_) {
+            this->network_.seedNodePressures(timeStepIdx, seeds);
         }
     }
 
@@ -1510,6 +1537,8 @@ namespace Opm {
         if (this->schedule()[reportStepIdx].network().active()) {
             last_report_.network_balance_time += networkBalanceTimer.stop();
         }
+        this->network_balanced_ = network_imbalance <= this->schedule()[reportStepIdx].network_balance().pressure_tolerance()
+            || this->network_.lastUpdateSolvedByNewton();
 #ifdef RESERVOIR_COUPLING_ENABLED
         if (this->isReservoirCouplingMaster()) {
             this->rescoupHelper_.maybeExchangeNetworkOuterIterationWithSlaves(more_inner_network_update);
@@ -1967,11 +1996,20 @@ namespace Opm {
         size_t iter = 0;
         bool changed_well_group = false;
         const Group& fieldGroup = this->schedule().getGroup("FIELD", episodeIdx);
+        // --group-switch-on-balanced-network: the rates of an unbalanced network
+        // iteration are transient; from the last NUPCOL iteration on, check anyway.
+        const bool check_groups = !param_.group_switch_on_balanced_network_ || this->network_balanced_
+            || !simulator_.problem().iterationContext().withinNupcol(this->schedule()[episodeIdx].nupcol() - 1);
+        if (!check_groups) {
+            deferred_logger.debug("Group controls not checked: the network is not balanced yet");
+        }
         // Check group individual constraints.
         // iterate a few times to make sure all constraints are honored
         const std::size_t max_iter = param_.well_group_constraints_max_iterations_;
         while(!changed_well_group && iter < max_iter) {
-            changed_well_group = updateGroupControls(fieldGroup, deferred_logger, episodeIdx);
+            if (check_groups) {
+                changed_well_group = updateGroupControls(fieldGroup, deferred_logger, episodeIdx);
+            }
 
             // Check wells' group constraints and communicate.
             bool changed_well_to_group = false;
