@@ -1221,6 +1221,32 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             }
         }
         well_model_.comm().sum(other.data(), other.size());
+        // Satellite production (GSATPROD) counts in the group rates the targets apply to.
+        for (const auto& sat_name : schedule.groupNames(reportStepIdx)) {
+            if (!schedule.getGroup(sat_name, reportStepIdx).hasSatelliteProduction()) {
+                continue;
+            }
+            using Rate = GSatProd::Rate;
+            const auto sat = schedule[reportStepIdx].satelliteProduction(sat_name).getRates(summary_state);
+            const std::array<Scalar, Sys::NP> q{static_cast<Scalar>(sat[Rate::Water]),
+                                                static_cast<Scalar>(sat[Rate::Oil]),
+                                                static_cast<Scalar>(sat[Rate::Gas])};
+            Scalar f = 1.0;
+            std::string h = sat_name;
+            while (true) {
+                if (const auto it = gidx.find(h); it != gidx.end()) {
+                    for (int ph = 0; ph < Sys::NP; ++ph) {
+                        other[3 * it->second + ph] += f * q[ph];
+                    }
+                }
+                if (h == "FIELD") {
+                    break;
+                }
+                const auto& hg = schedule.getGroup(h, reportStepIdx);
+                f *= static_cast<Scalar>(hg.getGroupEfficiencyFactor());
+                h = hg.parent();
+            }
+        }
         for (std::size_t k = 0; k < as_groups.size(); ++k) {
             for (int ph = 0; ph < Sys::NP; ++ph) {
                 as_groups[k].other[ph] = other[3 * k + ph];
