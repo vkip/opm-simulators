@@ -190,6 +190,7 @@ struct NetworkKeepFlowingProducers { static constexpr bool value = false; };
 template<class Scalar>
 struct GroupSwitchTolerance { static constexpr Scalar value = 0.0; };
 struct GroupSwitchOnBalancedNetwork { static constexpr bool value = false; };
+struct NetworkNewtonGroupActiveSet { static constexpr bool value = false; };
 struct NetworkAutochoke { static constexpr bool value = false; };
 struct NetworkAutochokeBracketSamples { static constexpr int value = 300; };
 struct NetworkComplementarity { static constexpr bool value = false; };
@@ -471,6 +472,9 @@ public:
     Scalar group_switch_tolerance_;
     /// Check group controls only on rates from a balanced (or solved) network.
     bool group_switch_on_balanced_network_;
+    /// The simultaneous production network solve decides which production
+    /// groups are on their rate targets and which wells on group control.
+    bool network_newton_group_active_set_;
 
     /// Path prefix for writing network systems that fail to converge; empty off.
     std::string network_dump_failures_;

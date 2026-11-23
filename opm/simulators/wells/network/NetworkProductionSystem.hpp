@@ -282,6 +282,8 @@ public:
     }
     Scalar chokeTarget(const int node) const { return node_choke_target_[node]; }
     void addWell(Well w) { wells_.push_back(std::move(w)); }
+    /// For a caller that pins or frees wells between solves; call finish() after.
+    Well& wellToModify(const int w) { return wells_[w]; }
     int addPool(Pool p) { pools_.push_back(std::move(p)); return numPools() - 1; }
     void setPoolTarget(const int k, const Scalar target) { pools_[k].target = target; }
     int numPools() const { return static_cast<int>(pools_.size()); }

@@ -25,11 +25,13 @@
 
 #include <opm/input/eclipse/Schedule/GasLiftOpt.hpp>
 #include <opm/input/eclipse/Schedule/Group/GSatProd.hpp>
+#include <opm/input/eclipse/Schedule/Group/GuideRate.hpp>
 #include <opm/input/eclipse/Schedule/VFPProdTable.hpp>
 #include <opm/simulators/wells/network/NetworkInjectionSystem.hpp>
 #include <opm/simulators/wells/network/NetworkProductionSystem.hpp>
 
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <dune/common/timer.hh>
 #include <opm/simulators/wells/WellInterfaceGeneric.hpp>
@@ -758,8 +760,10 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     // in the control phase, on group, efficiency scaling, alq, tubing-table
     // correction, current thp, control mode, control phase, and the well's
     // group target: value, the group's control mode, 1 + the controlling
-    // group's index in the schedule's group names (0 for none).
-    constexpr int kEntries = 19;
+    // group's index in the schedule's group names (0 for none); its guide
+    // rates for ORAT, WRAT, GRAT and LRAT targets and its efficiency in its
+    // groups' rates (--network-newton-group-active-set).
+    constexpr int kEntries = 24;
     std::vector<Scalar> shared(candidates.size() * kEntries, 0.0);
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const auto it = local.find(candidates[i].name);
@@ -831,6 +835,21 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 e[18] = static_cast<Scalar>(1 + std::distance(group_names.begin(), g));
             }
         }
+        if (this->newton_group_active_set_) {
+            const auto& gr = well_model_.guideRate();
+            const auto& name = candidates[i].name;
+            if (gr.has(name) || gr.hasPotentials(name)) {
+                const auto rv = well_model_.groupStateHelper().getWellRateVector(name);
+                const std::array<GuideRateModel::Target, 4> targets{
+                    GuideRateModel::Target::OIL, GuideRateModel::Target::WAT,
+                    GuideRateModel::Target::GAS, GuideRateModel::Target::LIQ};
+                for (int k = 0; k < 4; ++k) {
+                    e[19 + k] = static_cast<Scalar>(gr.get(name, targets[k], rv));
+                }
+            }
+            e[23] = static_cast<Scalar>(schedule.getWell(name, reportStepIdx).getEfficiencyFactor())
+                * ws.efficiency_scaling_factor;
+        }
     }
     well_model_.comm().sum(shared.data(), shared.size());
 
@@ -862,7 +881,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     // its group target the same way or its place in its controlling group's
     // pool. Nothing for a well on RESV or a group mode the system cannot
     // express; it is pinned as before.
-    const bool free_wells = this->network_free_wells_ || this->network_group_rows_;
+    const bool active_set = this->newton_group_active_set_;
+    const bool free_wells = this->network_free_wells_ || this->network_group_rows_ || active_set;
     using FreeLimit = std::tuple<Scalar, int, Scalar, int>;   // limit, pool mode, pool target, pool group
     constexpr Scalar unbounded = std::numeric_limits<Scalar>::max();
     std::map<long, int> pool_of;
@@ -897,7 +917,9 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         }
         int pool_mode = -1, pool_group = -1;
         Scalar pool_target = 0.0;
-        if (cmode == Well::ProducerCMode::GRUP) {
+        // Under --network-newton-group-active-set the targets are shared out
+        // after the solve; each well is solved on its own limits first.
+        if (cmode == Well::ProducerCMode::GRUP && !active_set) {
             const auto gmode = static_cast<Group::ProductionCMode>(e[17]);
             const int m = gmode == Group::ProductionCMode::ORAT ? 0
                         : gmode == Group::ProductionCMode::WRAT ? 1
@@ -1081,6 +1103,138 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     system.setMarginalShut(this->newton_marginal_shut_);
     system.finish();
 
+    // --network-newton-group-active-set: the production groups above the
+    // wells of this tree, up to FIELD, with their rate limits. Built from the
+    // replicated schedule and the shared well data, so the same on every rank.
+    struct AsGroup
+    {
+        std::string name;
+        int parent = -1;
+        std::vector<int> children;
+        std::vector<int> wells;                       // system well indices
+        std::vector<std::pair<int, Scalar>> limits;   // mode (ORAT, WRAT, GRAT, LRAT), target
+        bool available = false;
+        Scalar gefac = 1.0;
+        bool own_guide = false;
+        std::array<Scalar, 4> guide{};
+        std::array<Scalar, 3> other{};   // water, oil, gas of its producers outside this solve
+    };
+    constexpr std::array<Group::ProductionCMode, 4> as_modes{
+        Group::ProductionCMode::ORAT, Group::ProductionCMode::WRAT,
+        Group::ProductionCMode::GRAT, Group::ProductionCMode::LRAT};
+    std::vector<AsGroup> as_groups;
+    std::vector<int> as_cand(system.numWells(), -1);
+    std::vector<char> as_free(system.numWells(), 0);   // shares in its groups' targets
+    std::vector<Scalar> as_eff(system.numWells(), Scalar{0});
+    std::vector<std::array<Scalar, 4>> as_guide(system.numWells(), std::array<Scalar, 4>{});
+    std::string as_unsupported;
+    if (active_set) {
+        std::map<std::string, int> gidx;
+        const auto& gr = well_model_.guideRate();
+        std::function<int(const std::string&)> addGroup = [&](const std::string& name) -> int {
+            if (const auto it = gidx.find(name); it != gidx.end()) {
+                return it->second;
+            }
+            const auto& group = schedule.getGroup(name, reportStepIdx);
+            const int parent = (name == "FIELD") ? -1 : addGroup(group.parent());
+            AsGroup g;
+            g.name = name;
+            g.parent = parent;
+            g.available = name != "FIELD" && group.productionGroupControlAvailable();
+            g.gefac = group.getGroupEfficiencyFactor();
+            if (group.isProductionGroup()) {
+                const auto controls = group.productionControls(summary_state);
+                const std::array<double, 4> targets{controls.oil_target, controls.water_target,
+                                                    controls.gas_target, controls.liquid_target};
+                for (int m = 0; m < 4; ++m) {
+                    if (group.has_control(as_modes[m]) && targets[m] > 0.0) {
+                        g.limits.emplace_back(m, static_cast<Scalar>(targets[m]));
+                    }
+                }
+                if (group.has_control(Group::ProductionCMode::RESV)
+                    || group.has_gpmaint_control(Group::ProductionCMode::RESV)) {
+                    as_unsupported = name + " has a RESV target";
+                }
+            }
+            if (gr.has(name)) {
+                g.own_guide = true;
+                const auto rv = well_model_.groupStateHelper().getProductionGroupRateVector(name);
+                const std::array<GuideRateModel::Target, 4> targets{
+                    GuideRateModel::Target::OIL, GuideRateModel::Target::WAT,
+                    GuideRateModel::Target::GAS, GuideRateModel::Target::LIQ};
+                for (int m = 0; m < 4; ++m) {
+                    g.guide[m] = static_cast<Scalar>(gr.get(name, targets[m], rv));
+                }
+            }
+            const int k = static_cast<int>(as_groups.size());
+            gidx[name] = k;
+            as_groups.push_back(std::move(g));
+            if (parent >= 0) {
+                as_groups[parent].children.push_back(k);
+            }
+            return k;
+        };
+        std::map<std::string, int> cand_of;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            cand_of[candidates[i].name] = static_cast<int>(i);
+        }
+        for (int w = 0; w < system.numWells(); ++w) {
+            const auto& sw = system.wells()[w];
+            const int ci = cand_of.at(sw.name);
+            const Scalar* e = &shared[ci * kEntries];
+            as_cand[w] = ci;
+            as_eff[w] = e[23];
+            for (int m = 0; m < 4; ++m) {
+                as_guide[w][m] = e[19 + m];
+            }
+            const auto& well = schedule.getWell(sw.name, reportStepIdx);
+            as_free[w] = !sw.pinned && !sw.shut && sw.ipr_b[sw.cp] < Scalar{0}
+                && well.isAvailableForGroupControl();
+            as_groups[addGroup(well.groupName())].wells.push_back(w);
+        }
+        // Producers under these groups that are not in this solve load them
+        // with what they produce now, efficiency-weighted at each level.
+        std::vector<Scalar> other(3 * as_groups.size(), Scalar{0});
+        for (const auto& well : well_model_.genericWells()) {
+            if (!well->isProducer() || system.wellIndex(well->name()) >= 0
+                || !well->parallelWellInfo().isOwner()) {
+                continue;
+            }
+            const auto& ws = well_model_.wellState()[well->indexOfWell()];
+            if (ws.status != WellStatus::OPEN) {
+                continue;
+            }
+            Scalar f = static_cast<Scalar>(well->wellEcl().getEfficiencyFactor()) * ws.efficiency_scaling_factor;
+            std::string h = well->wellEcl().groupName();
+            while (true) {
+                if (const auto it = gidx.find(h); it != gidx.end()) {
+                    for (int ph = 0; ph < Sys::NP; ++ph) {
+                        other[3 * it->second + ph] += f * std::max(-ws.surface_rates[pos[ph]], Scalar{0});
+                    }
+                }
+                if (h == "FIELD") {
+                    break;
+                }
+                const auto& hg = schedule.getGroup(h, reportStepIdx);
+                f *= static_cast<Scalar>(hg.getGroupEfficiencyFactor());
+                h = hg.parent();
+            }
+        }
+        well_model_.comm().sum(other.data(), other.size());
+        for (std::size_t k = 0; k < as_groups.size(); ++k) {
+            for (int ph = 0; ph < Sys::NP; ++ph) {
+                as_groups[k].other[ph] = other[3 * k + ph];
+            }
+        }
+        if (!as_unsupported.empty()) {
+            OpmLog::debug(fmt::format("Network: no group active set under {} at report step {}: {}.",
+                                      root.name(), reportStepIdx, as_unsupported));
+        }
+    }
+    const bool as_on = active_set && as_unsupported.empty() && !as_groups.empty()
+        && std::any_of(as_groups.begin(), as_groups.end(),
+                       [](const AsGroup& g) { return !g.limits.empty(); });
+
     // Everything the solve depends on. Inside a sub-loop the wells are frozen
     // and this comes back unchanged, and re-solving it from a different guess
     // is at best a repeat and at worst a different root.
@@ -1102,11 +1256,30 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         inputs.insert(inputs.end(), {system.chokeTarget(n), system.nodes()[n].efficiency,
                                      source[0], source[1], source[2]});
     }
+    if (as_on) {
+        for (int w = 0; w < system.numWells(); ++w) {
+            inputs.insert(inputs.end(), {as_eff[w], static_cast<Scalar>(as_free[w])});
+            inputs.insert(inputs.end(), as_guide[w].begin(), as_guide[w].end());
+        }
+        for (const auto& g : as_groups) {
+            for (const auto& [m, t] : g.limits) {
+                inputs.insert(inputs.end(), {static_cast<Scalar>(m), t});
+            }
+            inputs.insert(inputs.end(), {g.gefac, static_cast<Scalar>(g.available),
+                                         static_cast<Scalar>(g.own_guide)});
+            inputs.insert(inputs.end(), g.guide.begin(), g.guide.end());
+            inputs.insert(inputs.end(), g.other.begin(), g.other.end());
+        }
+    }
     if (const auto it = last_production_solve_.find(root.name());
         it != last_production_solve_.end() && it->second.inputs == inputs) {
         it->second.update = this->pressure_update_;
         if (it->second.bounded) {
             this->newton_bounded_nodes_.insert(it->second.order.begin(), it->second.order.end());
+        }
+        if (it->second.active_set.has_value()) {
+            this->group_active_set_ = it->second.active_set;
+            this->group_active_set_->update = this->pressure_update_;
         }
         return it->second.pressures;
     }
@@ -1122,11 +1295,275 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
 
     Dune::Timer solve_timer;
     solve_timer.start();
-    const auto result = this->newton_line_search_
-        ? NetworkSolve::solve(system, guess, this->solveParams(), NetworkSolve::LineSearch{})
-        : NetworkSolve::solve(system, guess, this->solveParams(), NetworkSolve::FullStep{});
+    auto solveOnce = [&](const std::vector<Scalar>& start) {
+        auto r = this->newton_line_search_
+            ? NetworkSolve::solve(system, start, this->solveParams(), NetworkSolve::LineSearch{})
+            : NetworkSolve::solve(system, start, this->solveParams(), NetworkSolve::FullStep{});
+        ++this->newton_solves_;
+        return r;
+    };
+    auto result = solveOnce(guess);
+    std::optional<GroupActiveSet> decided;
+    if (as_on && result.converged) {
+        // Share each limited group's target out by guide rate from what the
+        // wells deliver in the solved network, hold the wells given less than
+        // they deliver at their shares, and solve again from there until the
+        // held set and the shares settle.
+        const int nw = system.numWells();
+        const int ng = static_cast<int>(as_groups.size());
+        auto modeRate = [&](const std::array<Scalar, 3>& q, const int m) {
+            Scalar r = 0.0;
+            for (int ph = 0; ph < Sys::NP; ++ph) {
+                r += limit_modes[m][ph] * q[ph];
+            }
+            return r;
+        };
+        std::vector<Scalar> own_limit(nw), own_guide_cp(nw);
+        for (int w = 0; w < nw; ++w) {
+            own_limit[w] = system.wells()[w].oil_rate_limit;
+            own_guide_cp[w] = system.wells()[w].guide;
+        }
+        // Phase rates a held well would deliver on its own limits at node pressure p.
+        auto deliverable = [&](const int w, const Scalar p) {
+            auto free_well = system.wells()[w];
+            free_well.pinned = false;
+            free_well.oil_rate_limit = own_limit[w];
+            Scalar allow = Sys::ipr(free_well, free_well.cp, free_well.bhp_limit);
+            if (own_limit[w] > Scalar{0}) {
+                allow = std::min(allow, own_limit[w]);
+            }
+            if (Sys::hasTubing(free_well)) {
+                const Scalar tp = system.thpPotential(free_well, p);
+                allow = tp > Scalar{0} ? std::min(allow, tp) : Scalar{0};
+            }
+            std::array<Scalar, 3> q{};
+            const Scalar b = free_well.ipr_b[free_well.cp];
+            if (allow > Scalar{0} && b < Scalar{0}) {
+                const Scalar bhp = (allow - free_well.ipr_a[free_well.cp]) / b;
+                for (int ph = 0; ph < Sys::NP; ++ph) {
+                    q[ph] = std::max(Sys::ipr(free_well, ph, bhp), Scalar{0});
+                }
+            }
+            return q;
+        };
+        std::vector<std::pair<int, Scalar>> held(nw, {-1, Scalar{0}});   // mode, share (well rate)
+        std::vector<Group::ProductionCMode> cmode(ng, Group::ProductionCMode::NONE);
+        int solves = 1;
+        bool settled = false;
+        std::string limits_seen;
+        for (int outer = 0; outer < 6 && result.converged; ++outer) {
+            std::vector<std::array<Scalar, 3>> q(nw);
+            for (int w = 0; w < nw; ++w) {
+                q[w] = held[w].first >= 0
+                    ? deliverable(w, result.node_pressure[system.wells()[w].node])
+                    : result.well_phase_rates[w];
+            }
+            // Deliverable per group and mode, own limits applied, bottom-up:
+            // a group's index is above its parent's.
+            std::vector<std::array<Scalar, 4>> raw(ng), eff(ng), guide(ng);
+            for (int k = ng - 1; k >= 0; --k) {
+                const auto& g = as_groups[k];
+                for (int m = 0; m < 4; ++m) {
+                    Scalar d = modeRate(g.other, m), gd = 0.0;
+                    for (const int w : g.wells) {
+                        d += as_eff[w] * modeRate(q[w], m);
+                        if (as_free[w]) {
+                            gd += as_guide[w][m];
+                        }
+                    }
+                    for (const int c : g.children) {
+                        d += as_groups[c].gefac * eff[c][m];
+                        if (as_groups[c].available) {
+                            gd += as_groups[c].gefac * guide[c][m];
+                        }
+                    }
+                    raw[k][m] = d;
+                    guide[k][m] = g.own_guide ? g.guide[m] : gd;
+                }
+                Scalar f = 1.0;
+                for (const auto& [m, t] : g.limits) {
+                    if (raw[k][m] > t) {
+                        f = std::min(f, t / raw[k][m]);
+                    }
+                }
+                for (int m = 0; m < 4; ++m) {
+                    eff[k][m] = f * raw[k][m];
+                }
+            }
+            limits_seen.clear();
+            for (int k = 0; k < ng; ++k) {
+                for (const auto& [m, t] : as_groups[k].limits) {
+                    limits_seen += fmt::format(" {} {} {:.6g}/{:.6g}", as_groups[k].name,
+                                               Group::ProductionCMode2String(as_modes[m]),
+                                               raw[k][m] * 86400, t * 86400);
+                }
+            }
+            std::vector<std::pair<int, Scalar>> next(nw, {-1, Scalar{0}});
+            std::vector<Group::ProductionCMode> next_mode(ng, Group::ProductionCMode::NONE);
+            std::function<void(int, int, Scalar)> distribute = [&](const int k, const int pm, const Scalar cap) {
+                const auto& g = as_groups[k];
+                // A group on a target stays on it down to (1 - tol) of it, one
+                // off a target goes on it only above (1 + tol): no flip-flop at
+                // a deliverability that is about the target.
+                const auto& gs = well_model_.groupState();
+                const auto now = gs.has_production_control(g.name) ? gs.production_control(g.name)
+                                                                   : Group::ProductionCMode::NONE;
+                const Scalar tol = this->group_switch_tolerance_;
+                const auto threshold = [&](const bool on_now) {
+                    return on_now ? Scalar{1} / (Scalar{1} - tol) : Scalar{1} / (Scalar{1} + tol);
+                };
+                Scalar f = 1.0, best = std::numeric_limits<Scalar>::max();
+                int b = -1;
+                bool from_parent = false;
+                if (pm >= 0 && raw[k][pm] > Scalar{0}) {
+                    const Scalar r = cap / raw[k][pm];
+                    if (r < threshold(now == Group::ProductionCMode::FLD)) {
+                        best = r;
+                        b = pm;
+                        from_parent = true;
+                    }
+                }
+                for (const auto& [m, t] : g.limits) {
+                    if (!(raw[k][m] > Scalar{0})) {
+                        continue;
+                    }
+                    const Scalar r = t / raw[k][m];
+                    if (r < best && r < threshold(now == as_modes[m])) {
+                        best = r;
+                        b = m;
+                        from_parent = false;
+                    }
+                }
+                f = std::min(Scalar{1}, best);
+                if (b < 0) {
+                    for (const int c : g.children) {
+                        distribute(c, -1, Scalar{0});
+                    }
+                    return;
+                }
+                next_mode[k] = from_parent ? Group::ProductionCMode::FLD : as_modes[b];
+                const Scalar cap_b = f * raw[k][b];
+                // Members: the wells that take shares and the subgroups that
+                // answer to this group; the rest is fixed.
+                std::vector<Scalar> mg, own;
+                std::vector<char> in;
+                std::vector<int> member;   // >= 0 well, < 0 subgroup (-1 - index)
+                Scalar fixed = modeRate(g.other, b);
+                for (const int w : g.wells) {
+                    const Scalar o = as_eff[w] * modeRate(q[w], b);
+                    if (as_free[w] && as_guide[w][b] > Scalar{0}) {
+                        member.push_back(w);
+                        mg.push_back(as_guide[w][b]);
+                        own.push_back(o);
+                        in.push_back(1);
+                    } else {
+                        fixed += o;
+                    }
+                }
+                for (const int c : g.children) {
+                    const auto& cg = as_groups[c];
+                    const Scalar o = cg.gefac * eff[c][b];
+                    if (cg.available && guide[c][b] > Scalar{0}) {
+                        member.push_back(-1 - c);
+                        mg.push_back(cg.gefac * guide[c][b]);
+                        own.push_back(o);
+                        in.push_back(1);
+                    } else {
+                        fixed += o;
+                        distribute(c, -1, Scalar{0});
+                    }
+                }
+                const Scalar rest = std::max(cap_b - fixed, Scalar{1e-12} * cap_b);
+                const auto share = NetworkSolve::shareByGuide(mg, in, own, rest);
+                for (std::size_t i = 0; i < member.size(); ++i) {
+                    const bool limited = share[i] < own[i] * (Scalar{1} - Scalar{1e-9});
+                    if (member[i] >= 0) {
+                        const int w = member[i];
+                        if (limited) {
+                            next[w] = {b, share[i] / as_eff[w]};
+                        }
+                    } else {
+                        const int c = -1 - member[i];
+                        if (limited) {
+                            distribute(c, b, share[i] / as_groups[c].gefac);
+                        } else {
+                            distribute(c, -1, Scalar{0});
+                        }
+                    }
+                }
+            };
+            distribute(0, -1, Scalar{0});
+
+            bool same = std::equal(cmode.begin(), cmode.end(), next_mode.begin());
+            for (int w = 0; w < nw && same; ++w) {
+                same = next[w].first == held[w].first
+                    && std::abs(next[w].second - held[w].second)
+                           <= Scalar{1e-3} * std::max(next[w].second, held[w].second) + Scalar{1e-12};
+            }
+            cmode = next_mode;
+            if (same) {
+                settled = true;
+                break;
+            }
+            // Hold the wells at their shares, in their control phase on their
+            // inflow line; release the others.
+            held = next;
+            for (int w = 0; w < nw; ++w) {
+                auto& sw = system.wellToModify(w);
+                const int m = held[w].first;
+                Scalar a = 0.0, bb = 0.0;
+                if (m >= 0) {
+                    for (int ph = 0; ph < Sys::NP; ++ph) {
+                        a += limit_modes[m][ph] * sw.ipr_a[ph];
+                        bb += limit_modes[m][ph] * sw.ipr_b[ph];
+                    }
+                }
+                if (m >= 0 && bb < Scalar{0}) {
+                    const Scalar rate = std::max(Sys::ipr(sw, sw.cp, (held[w].second - a) / bb), Scalar{0});
+                    sw.pinned = true;
+                    sw.oil_rate_limit = rate;
+                    sw.guide = rate;
+                } else if (as_free[w]) {
+                    held[w] = {-1, Scalar{0}};
+                    sw.pinned = false;
+                    sw.oil_rate_limit = own_limit[w];
+                    sw.guide = own_guide_cp[w];
+                }
+            }
+            system.finish();
+            result = solveOnce(result.node_pressure);
+            ++solves;
+        }
+        if (result.converged) {
+            GroupActiveSet set;
+            set.update = this->pressure_update_;
+            std::string on, fld;
+            int n_held = 0;
+            for (int k = 0; k < ng; ++k) {
+                set.groups[as_groups[k].name] = cmode[k];
+                if (cmode[k] == Group::ProductionCMode::FLD) {
+                    fld += " " + as_groups[k].name;
+                } else if (cmode[k] != Group::ProductionCMode::NONE) {
+                    on += fmt::format(" {} ({})", as_groups[k].name, Group::ProductionCMode2String(cmode[k]));
+                }
+            }
+            for (int w = 0; w < nw; ++w) {
+                if (as_free[w]) {
+                    set.wells[system.wells()[w].name] = held[w].first >= 0;
+                    n_held += held[w].first >= 0 ? 1 : 0;
+                }
+            }
+            OpmLog::debug(fmt::format("Network: group active set under {} at report step {} after {} "
+                                      "solves{}: on target{}; following their parents{}; {} wells held; "
+                                      "deliverable/target{}",
+                                      root.name(), reportStepIdx, solves,
+                                      settled ? "" : " (shares not settled)",
+                                      on.empty() ? " none" : on, fld.empty() ? " none" : fld, n_held,
+                                      limits_seen));
+            decided = std::move(set);
+        }
+    }
     this->newton_solve_time_ += solve_timer.stop();
-    ++this->newton_solves_;
     if (!result.converged) {
         ++this->newton_failed_solves_;
         ++this->newton_step_failures_[root.name()];
@@ -1272,7 +1709,19 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     last_production_solve_[root.name()] = SolvedTree{
         std::move(inputs), pressures, order,
         std::make_shared<const NetworkSolve::ProductionSystem<Scalar>>(system), std::move(predicted),
-        bounded, result.state, this->pressure_update_, {}, {}};
+        bounded, result.state, this->pressure_update_, {}, {}, decided};
+    if (decided.has_value()) {
+        if (this->group_active_set_.has_value() && this->group_active_set_->update == this->pressure_update_) {
+            // Another tree of the same network decided first; the groups above both are
+            // taken from the later one.
+            for (const auto& [g, mode] : decided->groups) {
+                this->group_active_set_->groups[g] = mode;
+            }
+            this->group_active_set_->wells.insert(decided->wells.begin(), decided->wells.end());
+        } else {
+            this->group_active_set_ = decided;
+        }
+    }
     return pressures;
 }
 
