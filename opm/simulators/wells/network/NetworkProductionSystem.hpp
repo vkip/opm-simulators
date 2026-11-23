@@ -360,6 +360,7 @@ public:
         cmpl_dead_.assign(wells_.size(), 0);
         cmpl_alive_p_.assign(wells_.size(), std::numeric_limits<Scalar>::max());
         cmpl_decided_ = false;
+        marginal_.clear();
         controls_.assign(wells_.size(), Control::Thp);
         for (std::size_t w = 0; w < wells_.size(); ++w) {
             if (!hasTubing(wells_[w])) {
@@ -842,6 +843,22 @@ public:
                 controls_[w] = Control::Shut;
                 continue;
             }
+            if (marginal_shut_ > Scalar{0}) {
+                if (marginal_.size() != static_cast<std::size_t>(n)) {
+                    marginal_.assign(n, 0);
+                    for (int v = 0; v < n; ++v) {
+                        const auto& wv = wells_[v];
+                        const Scalar pv = wv.node == 0 ? terminal_pressure_ : x[pIdx(wv.node)];
+                        marginal_[v] = hasTubing(wv) && !wv.pinned && wv.q_start > Scalar{0}
+                            && cachedThpPotential(wv, pv) < marginal_shut_ * wv.q_start;
+                    }
+                }
+                if (marginal_[w]) {
+                    changed |= (controls_[w] != Control::Shut);
+                    controls_[w] = Control::Shut;
+                    continue;
+                }
+            }
             auto wanted = (thp[w] < unbounded) ? Control::Thp : Control::Bhp;
             Scalar smallest = thp[w];
             Scalar current_allows = unbounded;
@@ -1210,6 +1227,12 @@ public:
     void setComplementarity(const bool on) { complementarity_ = on; }
     bool usesComplementarity() const { return complementarity_; }
 
+    /// Shut a free well whose tubing allows less than this fraction of its
+    /// current rate (q_start) at the starting node pressure, for the whole
+    /// solve. Such a well is one the well model has just re-opened against a
+    /// node it cannot lift at; on its thp row it 2-cycles. 0 off.
+    void setMarginalShut(const Scalar fraction) { marginal_shut_ = fraction; }
+
     static Scalar fb(const Scalar u, const Scalar v) { return u + v - std::sqrt(u * u + v * v); }
     /// d fb / du and d fb / dv; the generalised derivative at the origin.
     static std::array<Scalar, 2> dfb(const Scalar u, const Scalar v)
@@ -1456,6 +1479,8 @@ private:
     std::vector<std::array<Control, 2>> recent_;
     std::vector<char> cmpl_;            // on the complementarity row this solve
     bool cmpl_decided_ = false;
+    Scalar marginal_shut_ = 0.0;
+    std::vector<char> marginal_;        // shut by setMarginalShut() this solve; empty until decided
     /// Died during this solve -- the scan found no crossing at some iterate
     /// -- and stays shut for the rest of it. Reviving with the pressure the
     /// shut-in lowers makes a system with no fixed point.

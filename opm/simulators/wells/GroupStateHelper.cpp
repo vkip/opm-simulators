@@ -382,7 +382,9 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsProd(const std::stri
             scale = group_target_rate_available / current_well_rate_available;
         }
 
-        return std::make_pair(current_well_rate_available > group_target_rate_available, scale);
+        return std::make_pair(current_well_rate_available
+                                  > group_target_rate_available * (1 + this->switch_tolerance_),
+                              scale);
     }
 
     const std::size_t local_reduction_level = this->getLocalReductionLevel_(
@@ -405,7 +407,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsProd(const std::stri
     if (current_rate_available > 1e-12)
         scale = target_rate_available / current_rate_available;
 
-    return std::make_pair(current_rate_available > target_rate_available, scale);
+    return std::make_pair(current_rate_available > target_rate_available * (1 + this->switch_tolerance_),
+                          scale);
 }
 
 template<typename Scalar, typename IndexTraits>
@@ -1595,6 +1598,21 @@ updateNONEProductionGroups()
                                                       /*master_target_filter=*/master_target_filter)) {
             continue;
         }
+        if (this->switch_tolerance_ > 0 && this->schedule_.hasGroup(gname, this->report_step_)) {
+            // Its wells on their own limits still deliver about the target: releasing
+            // the group only has it switch back at the next time step.
+            const auto cmode = group_state.production_control(gname);
+            if (cmode == Group::ProductionCMode::ORAT || cmode == Group::ProductionCMode::WRAT
+                || cmode == Group::ProductionCMode::GRAT || cmode == Group::ProductionCMode::LRAT) {
+                const auto& group = this->schedule_.getGroup(gname, this->report_step_);
+                const auto controls = group.productionControls(this->summary_state_);
+                const Scalar rate = this->sumProductionRateForControlMode_(group, cmode);
+                const Scalar target = this->getProductionConstraintTarget_(group, cmode, controls);
+                if (rate >= (1 - this->switch_tolerance_) * target) {
+                    continue;
+                }
+            }
+        }
         if (this->comm_.rank() == 0) {
             this->deferredLogger().info(
                 "Production group " + gname
@@ -2188,7 +2206,7 @@ checkProductionRateConstraint_(const Group& group,
     if (currentControl == cmode) {
         return {Group::ProductionCMode::NONE, Scalar(1.0)};
     }
-    if (target < current_rate) {
+    if (target * (1 + this->switch_tolerance_) < current_rate) {
         Scalar scale = 1.0;
         if (current_rate > 1e-12)
             scale = target / current_rate;
