@@ -636,6 +636,8 @@ template<class Scalar> class WellContributions;
             bool network_balanced_{true};
             // The network update whose group active set was last applied.
             int applied_active_set_update_{-1};
+            std::optional<typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::GroupActiveSet>
+                applied_active_set_{};
             double group_tree_balance_time_{0.0};
             long group_tree_balances_{0};
         public:
