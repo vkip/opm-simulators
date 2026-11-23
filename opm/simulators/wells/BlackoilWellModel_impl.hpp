@@ -2000,18 +2000,24 @@ namespace Opm {
         // groups' controls and which wells are held at their group shares.  Each
         // decision is applied once; until the next one the wells it covers only
         // check their own limits.
-        const auto* active_set = param_.network_newton_group_active_set_
+        const auto* current_set = param_.network_newton_group_active_set_
             ? this->network_.currentGroupActiveSet() : nullptr;
+        bool active_set_changed = false;
+        if (current_set != nullptr && current_set->update != this->applied_active_set_update_) {
+            this->applied_active_set_update_ = current_set->update;
+            this->applied_active_set_ = *current_set;
+            active_set_changed = this->applyNetworkGroupActiveSet_(*current_set, deferred_logger);
+        }
+        // Where the network solve fell back to the relaxed update, its last decision stays in force.
+        const auto* active_set = (param_.network_newton_group_active_set_
+                                  && this->applied_active_set_.has_value()
+                                  && this->schedule()[episodeIdx].network().active())
+            ? &*this->applied_active_set_ : nullptr;
         if (param_.network_newton_group_active_set_) {
             for (const auto& well : well_container_) {
                 well->setGroupControlDecidedByNetwork(active_set != nullptr
                                                       && active_set->wells.count(well->name()) > 0);
             }
-        }
-        bool active_set_changed = false;
-        if (active_set != nullptr && active_set->update != this->applied_active_set_update_) {
-            this->applied_active_set_update_ = active_set->update;
-            active_set_changed = this->applyNetworkGroupActiveSet_(*active_set, deferred_logger);
         }
         // --group-switch-on-balanced-network: the rates of an unbalanced network
         // iteration are transient; from the last NUPCOL iteration on, check anyway.
