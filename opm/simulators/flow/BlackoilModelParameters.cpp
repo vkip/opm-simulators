@@ -122,6 +122,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_group_control_ = Parameters::Get<Parameters::NetworkGroupControl>();
     network_newton_max_failures_ = Parameters::Get<Parameters::NetworkNewtonMaxFailures>();
     network_newton_relaxed_retry_ = Parameters::Get<Parameters::NetworkNewtonRelaxedRetry>();
+    network_newton_pin_blockers_ = Parameters::Get<Parameters::NetworkNewtonPinBlockers>();
     network_newton_max_iterations_ = Parameters::Get<Parameters::NetworkNewtonMaxIterations>();
     network_newton_damped_step_ = Parameters::Get<Parameters::NetworkNewtonDampedStep>();
     network_newton_bhp_resolve_ = Parameters::Get<Parameters::NetworkNewtonBhpResolve>();
@@ -330,6 +331,12 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "it (chopped) with the relaxed update from its start, rather than finishing it with the "
          "relaxed update from wherever the failed solves left the network "
          "(--network-solver=newton only)");
+    Parameters::Register<Parameters::NetworkNewtonPinBlockers>
+        ("When a simultaneous production network solve fails, pin the wells that kept it from "
+         "converging (control cycling, or own rows off at the last iterate -- typically a well "
+         "on thp whose tubing curve jumps over its inflow) at the rates they have, and solve "
+         "again; at most this many times. Pinned wells are left out of the group active set "
+         "(--network-solver=newton only; 0: off)");
     Parameters::Register<Parameters::NetworkNewtonMaxIterations>
         ("Maximum Newton iterations in one simultaneous network solve; a solve that has not "
          "converged by then is handed back to the relaxed update for that sub-iteration "
