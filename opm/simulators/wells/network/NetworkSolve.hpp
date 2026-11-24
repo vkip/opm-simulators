@@ -66,13 +66,16 @@ struct Result
     /// One letter per well per iteration for the last few iterations, so a
     /// cycling active set can be read off: T thp, B bhp, R rate, G group.
     std::string control_trace;
+    /// The row with the largest scaled residual on each of the last few iterations.
+    std::vector<int> worst_rows;
     /// Iterations on which some well changed control. A solve that has to move
     /// the active set a few times is working; one that keeps moving it is not.
     int switches = 0;
     /// Production only: every well's water/oil/gas and bhp at the solution.
     std::vector<std::array<Scalar, 3>> well_phase_rates;
     std::vector<Scalar> well_bhp;
-    /// The converged unknowns, for a linearisation about the solution.
+    /// The unknowns at the solution, for a linearisation about it; for a solve
+    /// that failed, the last iterate.
     std::vector<Scalar> state;
 };
 
@@ -314,14 +317,23 @@ solve(Sys& system,
     bool enforcing = false;
     Scalar best = std::numeric_limits<Scalar>::max();
     int stalled = 0;
+    std::vector<int> worst_rows;
     for (int it = 1; it <= max_iterations; ++it) {
         const bool controls_moved = system.updateControls(x);
         switches += controls_moved ? 1 : 0;
         const auto r = system.residual(x);
 
         Scalar worst = 0.0;
-        for (const auto e : r) {
-            worst = std::max(worst, std::abs(e));
+        int worst_row = 0;
+        for (int i = 0; i < static_cast<int>(r.size()); ++i) {
+            if (std::abs(r[i]) > worst) {
+                worst = std::abs(r[i]);
+                worst_row = i;
+            }
+        }
+        worst_rows.push_back(worst_row);
+        if (worst_rows.size() > 8) {
+            worst_rows.erase(worst_rows.begin());
         }
         {   // remember the active set, so a cycle can be seen in the report
             std::string set;
@@ -349,13 +361,13 @@ solve(Sys& system,
                 continue;
             }
             Result<Scalar> done{true, it, system.pressures(x), system.wellRates(x), worst,
-                                false, false, {}, switches};
+                                false, false, {}, {}, switches};
             done.well_phase_rates = system.wellPhaseRates(x);
             done.well_bhp = system.wellBhps(x);
             done.state = x;
             return done;
         }
-        last = {false, it, {}, {}, worst, controls_moved, false, joined(), switches};
+        last = {false, it, {}, {}, worst, controls_moved, false, joined(), worst_rows, switches};
         if (worst < Scalar{0.9} * best || controls_moved) {
             best = std::min(best, worst);
             stalled = 0;
@@ -364,6 +376,7 @@ solve(Sys& system,
             // iterations of the same Newton will not get there.
             last.node_pressure = system.pressures(x);
             last.well_rate = system.wellRates(x);
+            last.state = x;
             return last;
         }
 
@@ -392,6 +405,7 @@ solve(Sys& system,
         if (!J.solve(negative, dx)) {
             last.node_pressure = system.pressures(x);
             last.well_rate = system.wellRates(x);
+            last.state = x;
             return last;
         }
 
@@ -410,6 +424,7 @@ solve(Sys& system,
     last.iterations = max_iterations + 1;
     last.node_pressure = system.pressures(x);
     last.well_rate = system.wellRates(x);
+    last.state = x;
     return last;
 }
 

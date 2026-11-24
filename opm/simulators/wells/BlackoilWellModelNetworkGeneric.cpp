@@ -1326,10 +1326,26 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     Dune::Timer solve_timer;
     solve_timer.start();
     auto solveOnce = [&](const std::vector<Scalar>& start) {
+        std::vector<int> pinned;
         auto r = this->newton_line_search_
-            ? NetworkSolve::solve(system, start, this->solveParams(), NetworkSolve::LineSearch{})
-            : NetworkSolve::solve(system, start, this->solveParams(), NetworkSolve::FullStep{});
+            ? NetworkSolve::solvePinningBlockers(system, start, this->solveParams(), NetworkSolve::LineSearch{},
+                                                 this->newton_pin_blockers_, pinned)
+            : NetworkSolve::solvePinningBlockers(system, start, this->solveParams(), NetworkSolve::FullStep{},
+                                                 this->newton_pin_blockers_, pinned);
         ++this->newton_solves_;
+        if (!pinned.empty()) {
+            std::string names;
+            for (const int w : pinned) {
+                // A pinned well is a fixed source to the active set, not a share-taker.
+                as_free[w] = 0;
+                names += fmt::format(" {}({:.4g})", system.wells()[w].name,
+                                     system.wells()[w].q_start * 86400);
+            }
+            OpmLog::debug(fmt::format("Network: the production solve under {} at report step {} {} "
+                                      "with {} wells pinned at the rates they have:{}",
+                                      root.name(), reportStepIdx,
+                                      r.converged ? "converged" : "still failed", pinned.size(), names));
+        }
         return r;
     };
     auto result = solveOnce(guess);

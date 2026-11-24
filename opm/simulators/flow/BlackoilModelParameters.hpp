@@ -169,6 +169,7 @@ struct NetworkSolver { static constexpr auto value = "fixedpoint"; };
 struct NetworkGroupControl { static constexpr bool value = false; };
 struct NetworkNewtonMaxFailures { static constexpr int value = 3; };
 struct NetworkNewtonRelaxedRetry { static constexpr bool value = false; };
+struct NetworkNewtonPinBlockers { static constexpr int value = 0; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
 struct NetworkNewtonDampedStep { static constexpr bool value = false; };
 struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
@@ -419,6 +420,10 @@ public:
     /// When that limit is reached, fail the time step and redo it with the
     /// relaxed update from its start instead of finishing it with it.
     bool network_newton_relaxed_retry_;
+
+    /// Re-solves of a failed production network solve with the wells blocking
+    /// it pinned at their current rates; 0 off.
+    int network_newton_pin_blockers_;
 
     /// Maximum Newton iterations in one simultaneous network solve.
     int network_newton_max_iterations_;
