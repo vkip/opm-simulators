@@ -34,6 +34,7 @@
 #include <limits>
 #include <istream>
 #include <ostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -284,6 +285,80 @@ public:
     void addWell(Well w) { wells_.push_back(std::move(w)); }
     /// For a caller that pins or frees wells between solves; call finish() after.
     Well& wellToModify(const int w) { return wells_[w]; }
+
+    /// The wells that kept a failed solve from converging: the free wells whose
+    /// control changed over its last iterations, whose rows were the worst on
+    /// one of them, or whose rows are still off at its last iterate -- typically
+    /// a well on thp whose tubing curve jumps over its inflow, so that no rate
+    /// satisfies its thp row. If no well is to blame but a node's rows are, the
+    /// free wells under the smallest such node.
+    std::vector<int> blockingWells(const Result<Scalar>& result, const Scalar tolerance) const
+    {
+        const int nw = numWells();
+        const int nn = numNodes();
+        const auto pinnable = [&](const int w) {
+            const auto& well = wells_[w];
+            return !well.pinned && !well.shut && well.pool < 0 && hasTubing(well);
+        };
+        std::vector<char> blocking(nw, 0);
+        std::vector<std::string> sets;
+        std::istringstream trace(result.control_trace);
+        for (std::string s; trace >> s;) {
+            if (static_cast<int>(s.size()) == nw) { sets.push_back(s); }
+        }
+        for (std::size_t k = 1; k < sets.size(); ++k) {
+            for (int w = 0; w < nw; ++w) {
+                blocking[w] |= sets[k][w] != sets[0][w];
+            }
+        }
+        std::set<int> worst_nodes;
+        for (const int i : result.worst_rows) {
+            if (i < nn) {
+                worst_nodes.insert(i + 1);
+            } else if (i < 4 * nn) {
+                worst_nodes.insert((i - nn) / NP + 1);
+            } else if (i < 4 * nn + NP * nw) {
+                blocking[(i - 4 * nn) / NP] = 1;
+            } else if (i < 4 * nn + 4 * nw) {
+                blocking[i - 4 * nn - NP * nw] = 1;
+            }
+        }
+        if (static_cast<int>(result.state.size()) == size()) {
+            const auto r = residual(result.state);
+            for (int w = 0; w < nw; ++w) {
+                Scalar worst = std::abs(r[4 * nn + NP * nw + w]);
+                for (int ph = 0; ph < NP; ++ph) {
+                    worst = std::max(worst, std::abs(r[4 * nn + NP * w + ph]));
+                }
+                blocking[w] |= worst >= tolerance;
+            }
+        }
+        std::vector<int> out;
+        for (int w = 0; w < nw; ++w) {
+            if (blocking[w] && pinnable(w)) {
+                out.push_back(w);
+            }
+        }
+        if (!out.empty()) {
+            return out;
+        }
+        for (const int n : worst_nodes) {
+            std::vector<int> under;
+            std::vector<int> stack{n};
+            while (!stack.empty()) {
+                const int m = stack.back();
+                stack.pop_back();
+                for (const int w : wells_at_[m]) {
+                    if (pinnable(w)) { under.push_back(w); }
+                }
+                stack.insert(stack.end(), children_[m].begin(), children_[m].end());
+            }
+            if (!under.empty() && (out.empty() || under.size() < out.size())) {
+                out = std::move(under);
+            }
+        }
+        return out;
+    }
     int addPool(Pool p) { pools_.push_back(std::move(p)); return numPools() - 1; }
     void setPoolTarget(const int k, const Scalar target) { pools_[k].target = target; }
     int numPools() const { return static_cast<int>(pools_.size()); }
@@ -1541,6 +1616,37 @@ private:
     Scalar rate_scale_ = 0.0;
     Scalar pressure_scale_ = unit::barsa;
 };
+
+/// solve(), and if it fails, pin the wells that kept it from converging at the
+/// rate the well model has them at -- the relaxed update's treatment of every
+/// well -- and solve again from the same start, at most \p rounds times. The
+/// wells pinned are appended to \p pinned.
+template<class Scalar, class Globalisation>
+Result<Scalar> solvePinningBlockers(ProductionSystem<Scalar>& system,
+                                    const std::vector<Scalar>& guess,
+                                    const Parameters<Scalar> params,
+                                    Globalisation globalisation,
+                                    const int rounds,
+                                    std::vector<int>& pinned)
+{
+    auto result = solve(system, guess, params, globalisation);
+    for (int round = 0; round < rounds && !result.converged; ++round) {
+        const auto blocking = system.blockingWells(result, params.tolerance);
+        if (blocking.empty()) {
+            break;
+        }
+        for (const int w : blocking) {
+            auto& well = system.wellToModify(w);
+            well.pinned = true;
+            well.oil_rate_limit = std::max(well.q_start, Scalar{0});
+            well.guide = well.oil_rate_limit;
+            pinned.push_back(w);
+        }
+        system.finish();
+        result = solve(system, guess, params, globalisation);
+    }
+    return result;
+}
 
 /// Write a production system and its starting pressures, for replay in the
 /// bench against the same tables. Everything the solve depends on is here.

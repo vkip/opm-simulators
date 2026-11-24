@@ -3228,7 +3228,8 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
         if (e.path().extension() == ".txt") { files.push_back(e.path()); }
     }
     std::sort(files.begin(), files.end());
-    int fd_ok = 0, an_ok = 0, agree = 0, cm_ok = 0, cm_agree = 0;
+    int fd_ok = 0, an_ok = 0, agree = 0, cm_ok = 0, cm_agree = 0, pin_ok = 0, pin_wells = 0;
+    const int pin_rounds = std::getenv("OPM_NETWORK_PIN") ? std::atoi(std::getenv("OPM_NETWORK_PIN")) : 0;
     for (const auto& file : files) {
         std::ifstream in(file);
         std::string head; std::getline(in, head);
@@ -3238,6 +3239,24 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
         fd.setCliffShut(std::getenv("OPM_NETWORK_CLIFF") != nullptr);
         auto an = fd; fd.setAnalyticJacobian(false); an.setAnalyticJacobian(true);
         auto cm = an; cm.setComplementarity(true);
+        auto pn = an;
+        // OPM_NETWORK_PIN=N: only the analytic solve as the simulator runs it, pinning
+        // the wells that block it at their current rates, up to N times.
+        if (pin_rounds > 0) {
+            std::vector<int> pinned;
+            const auto rp = NetworkSolve::solvePinningBlockers(pn, guess, {1e-2, 50, 8},
+                                                               NetworkSolve::FullStep{}, pin_rounds, pinned);
+            pin_ok += rp.converged;
+            pin_wells += static_cast<int>(pinned.size());
+            std::string names;
+            for (const int w : pinned) {
+                names += fmt::format(" {}({:.0f})", pn.wells()[w].name, pn.wells()[w].q_start * 86400.0);
+            }
+            BOOST_TEST_MESSAGE("  " << file.filename().string() << ": pinned "
+                               << (rp.converged ? "ok" : "FAILED") << " (" << rp.iterations << " it, residual "
+                               << rp.residual << ", " << pinned.size() << " wells:" << names << ")");
+            continue;
+        }
         // OPM_NETWORK_MAX_IT raises the iteration cap, to tell "slow" from "stuck".
         const int max_it = std::getenv("OPM_NETWORK_MAX_IT") ? std::atoi(std::getenv("OPM_NETWORK_MAX_IT")) : 50;
         const auto rf = NetworkSolve::solve(fd, guess, {1e-2, max_it}, NetworkSolve::FullStep{});
@@ -3287,7 +3306,9 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
     }
     BOOST_TEST_MESSAGE("replayed " << files.size() << ": differenced ok " << fd_ok << ", analytic ok "
                        << an_ok << ", both ok and agreeing " << agree << "; complementarity ok " << cm_ok
-                       << ", agreeing with analytic " << cm_agree);
+                       << ", agreeing with analytic " << cm_agree
+                       << (pin_rounds > 0 ? fmt::format("; pinning blockers ok {} ({} wells pinned)", pin_ok, pin_wells)
+                                          : std::string{}));
 }
 
 
