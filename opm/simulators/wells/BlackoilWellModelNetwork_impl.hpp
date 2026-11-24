@@ -208,6 +208,7 @@ update(const bool mandatory_network_balance,
         this->setNewtonMaxFailures(well_model_.param().network_newton_max_failures_);
         this->useNewtonRelaxedRetry(solver_mode == "newton"
                                     && well_model_.param().network_newton_relaxed_retry_);
+        this->setNewtonPinBlockers(well_model_.param().network_newton_pin_blockers_);
         this->setNewtonMaxIterations(well_model_.param().network_newton_max_iterations_);
         this->useNewtonFullStep(!well_model_.param().network_newton_damped_step_);
         // The BHP from the solution belongs to the THP the well is given only

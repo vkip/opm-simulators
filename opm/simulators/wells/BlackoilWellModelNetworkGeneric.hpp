@@ -270,6 +270,8 @@ public:
     /// See --network-newton-relaxed-retry.
     void useNewtonRelaxedRetry(const bool on) { newton_relaxed_retry_ = on; }
     bool newtonRelaxedRetry() const { return newton_relaxed_retry_; }
+    /// See --network-newton-pin-blockers.
+    void setNewtonPinBlockers(const int rounds) { newton_pin_blockers_ = rounds; }
     /// A production solve on this rank reached the failure limit since the last clear.
     bool newtonRetryRequested() const { return newton_retry_requested_; }
     void clearNewtonRetryRequest() { newton_retry_requested_ = false; }
@@ -573,6 +575,7 @@ protected:
     /// Fail fast: after this many failed production solves of a tree in one
     /// time step, the rest of the step uses the relaxed update (0: no limit).
     int newton_max_failures_ = 0;
+    int newton_pin_blockers_ = 0;
     bool newton_relaxed_retry_ = false;
     mutable bool newton_retry_requested_ = false;
     /// Start of the time step being redone with the relaxed update; every
