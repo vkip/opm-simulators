@@ -190,6 +190,7 @@ public:
         }
         this->hold_.clear();
         this->hold_logged_.clear();
+        this->newton_held_nodes_.clear();
         if (!this->hold_dying_nodes_) {
             return;
         }
@@ -508,6 +509,8 @@ protected:
     bool hold_dying_nodes_ = false;
     std::map<std::string, HoldRef> hold_;
     std::set<std::string> hold_logged_;
+    /// Nodes the simultaneous solve has held this time step, as holdDyingNode_() would.
+    mutable std::set<std::string> newton_held_nodes_;
     /// Holds \p name at its HoldRef pressure if its flow has died and
     /// \p computed_pressure is above it; true if it did.
     bool holdDyingNode_(const std::string& name, Scalar& computed_pressure, int reportStepIdx);

@@ -159,6 +159,7 @@ public:
         node_choke_target_.push_back(Scalar{0});
         node_choked_.push_back(0);
         node_choke_pressure_.push_back(Scalar{0});
+        node_held_.push_back(Scalar{0});
     }
     /// A rate that enters at a node without a well behind it -- satellite
     /// production, or lift gas that is not any well's. Water, oil, gas.
@@ -171,6 +172,10 @@ public:
     /// that does not reach the target (the choke is open). Oil-rate targets
     /// only, for now.
     void setChokeTarget(const int node, const Scalar target) { node_choke_target_[node] = target; }
+    /// Hold a node at a pressure, as --network-hold-dying-nodes holds it for the
+    /// wells: its row is p = held instead of its branch drop. Zero releases it.
+    void setHeldPressure(const int node, const Scalar p) { node_held_[node] = p; }
+    Scalar heldPressure(const int node) const { return node_held_[node]; }
     Scalar groupTarget() const { return group_target_; }
     Scalar branchAlq(const int node) const { return branch_alq_[node]; }
     const std::array<Scalar, NP>& nodeSource(const int node) const { return node_source_[node]; }
@@ -664,7 +669,9 @@ public:
         for (int n = 1; n <= nodes; ++n) {
             const auto& node = nodes_[n];
             const Scalar upstream = pressure(node.parent);
-            if (isChoke(n) && complementarity_ && analytic_jacobian_ && chokeCanAct(n)) {
+            if (node_held_[n] > Scalar{0}) {
+                r[n - 1] = (x[pIdx(n)] - node_held_[n]) / pressure_scale_;
+            } else if (isChoke(n) && complementarity_ && analytic_jacobian_ && chokeCanAct(n)) {
                 // The valve's drop, on top of whatever the branch itself loses,
                 // p - branch(p_up, q) >= 0, and the group's surplus
                 // target - q >= 0, one of them zero: open and under target, or
@@ -1405,7 +1412,9 @@ public:
         for (int n = 1; n <= nodes; ++n) {
             const auto& node = nodes_[n];
             const int row = n - 1;
-            if (isChoke(n) && complementarity_ && analytic_jacobian_ && chokeCanAct(n)) {
+            if (node_held_[n] > Scalar{0}) {
+                add(row, pIdx(n), 1.0, pressure_scale_);
+            } else if (isChoke(n) && complementarity_ && analytic_jacobian_ && chokeCanAct(n)) {
                 const Scalar upstream = pressure(node.parent);
                 Scalar open_p = upstream;
                 std::optional<Lookup> branch;
@@ -1588,6 +1597,7 @@ private:
     std::vector<Scalar> node_choke_target_;
     mutable std::vector<char> node_choked_;
     std::vector<Scalar> node_choke_pressure_;
+    std::vector<Scalar> node_held_;
     mutable std::vector<std::map<long, Scalar>> potential_grid_;
     /// The last two controls each well was on. A well that returns to the
     /// control it left two selections ago, across its rate limit, is on a tie
@@ -1663,7 +1673,7 @@ void write(const ProductionSystem<Scalar>& system, const std::vector<Scalar>& gu
         const auto src = system.nodeSource(n);
         os << "node " << node.name << ' ' << node.parent << ' ' << node.vfp_table << ' '
            << node.efficiency << ' ' << system.branchAlq(n) << ' ' << src[0] << ' ' << src[1] << ' '
-           << src[2] << ' ' << system.chokeTarget(n) << '\n';
+           << src[2] << ' ' << system.chokeTarget(n) << ' ' << system.heldPressure(n) << '\n';
     }
     for (const auto& w : system.wells()) {
         os << "well " << w.name << ' ' << w.node << ' ' << w.vfp_table << ' ' << w.alq << ' '
@@ -1704,6 +1714,8 @@ readProduction(std::istream& is, const VFPProdProperties<Scalar>& props, const U
             const int idx = static_cast<int>(system.nodes().size()) - 1;
             system.setNodeSource(idx, {s0, s1, s2});
             if (choke > Scalar{0}) { system.setChokeTarget(idx, choke); }
+            Scalar held = 0.0;
+            if (in >> held && held > Scalar{0}) { system.setHeldPressure(idx, held); }   // older dumps: none
         } else if (tag == "well") {
             typename ProductionSystem<Scalar>::Well w; int in_group, pinned, adds;
             in >> w.name >> w.node >> w.vfp_table >> w.alq

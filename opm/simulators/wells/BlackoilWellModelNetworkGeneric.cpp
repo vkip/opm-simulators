@@ -1265,6 +1265,19 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         && std::any_of(as_groups.begin(), as_groups.end(),
                        [](const AsGroup& g) { return !g.limits.empty(); });
 
+    // --network-hold-dying-nodes keeps a node whose flow died at its last converged
+    // pressure for the rest of the step, and its wells flowing. Unless the solve
+    // holds it there too, the group active set counts those wells at zero.
+    if (this->hold_dying_nodes_) {
+        for (int n = 1; n <= system.numNodes(); ++n) {
+            const auto h = this->hold_.find(order[n]);
+            if (h != this->hold_.end()
+                && (this->hold_logged_.count(order[n]) || this->newton_held_nodes_.count(order[n]))) {
+                system.setHeldPressure(n, h->second.pressure);
+            }
+        }
+    }
+
     // Everything the solve depends on. Inside a sub-loop the wells are frozen
     // and this comes back unchanged, and re-solving it from a different guess
     // is at best a repeat and at worst a different root.
@@ -1284,7 +1297,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     for (int n = 1; n <= system.numNodes(); ++n) {
         const auto& source = system.nodeSource(n);
         inputs.insert(inputs.end(), {system.chokeTarget(n), system.nodes()[n].efficiency,
-                                     source[0], source[1], source[2]});
+                                     source[0], source[1], source[2], system.heldPressure(n)});
     }
     if (as_on) {
         for (int w = 0; w < system.numWells(); ++w) {
@@ -1321,18 +1334,61 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         if (it != previous.end() && it->second > Scalar{0}) {
             guess[n] = it->second;
         }
+        if (n > 0 && system.heldPressure(static_cast<int>(n)) > Scalar{0}) {
+            guess[n] = system.heldPressure(static_cast<int>(n));
+        }
     }
 
     Dune::Timer solve_timer;
     solve_timer.start();
     auto solveOnce = [&](const std::vector<Scalar>& start) {
         std::vector<int> pinned;
-        auto r = this->newton_line_search_
-            ? NetworkSolve::solvePinningBlockers(system, start, this->solveParams(), NetworkSolve::LineSearch{},
-                                                 this->newton_pin_blockers_, pinned)
-            : NetworkSolve::solvePinningBlockers(system, start, this->solveParams(), NetworkSolve::FullStep{},
-                                                 this->newton_pin_blockers_, pinned);
-        ++this->newton_solves_;
+        auto solvePinning = [&](const std::vector<Scalar>& from) {
+            ++this->newton_solves_;
+            return this->newton_line_search_
+                ? NetworkSolve::solvePinningBlockers(system, from, this->solveParams(), NetworkSolve::LineSearch{},
+                                                     this->newton_pin_blockers_, pinned)
+                : NetworkSolve::solvePinningBlockers(system, from, this->solveParams(), NetworkSolve::FullStep{},
+                                                     this->newton_pin_blockers_, pinned);
+        };
+        auto r = solvePinning(start);
+        // A node whose flow dies in the solution is held where the pressure
+        // update would hold it, and the tree solved again.
+        for (int round = 0; round < 3 && r.converged && this->hold_dying_nodes_; ++round) {
+            std::string newly;
+            for (int n = 1; n <= system.numNodes(); ++n) {
+                const auto h = this->hold_.find(order[n]);
+                if (system.heldPressure(n) > Scalar{0} || h == this->hold_.end()
+                    || !(r.node_pressure[n] > h->second.pressure)) {
+                    continue;
+                }
+                const Scalar liquid = std::abs(r.state[system.qIdx(n, 0)]) + std::abs(r.state[system.qIdx(n, 1)]);
+                const Scalar gas = std::abs(r.state[system.qIdx(n, 2)]);
+                constexpr Scalar dead = 0.01;   // as holdDyingNode_()
+                const bool dying = h->second.liquid > Scalar{0} ? liquid <= dead * h->second.liquid
+                                                                : gas <= dead * h->second.gas;
+                if (!dying) {
+                    continue;
+                }
+                system.setHeldPressure(n, h->second.pressure);
+                this->newton_held_nodes_.insert(order[n]);
+                newly += fmt::format(" {}({:.2f})", order[n], h->second.pressure / unit::barsa);
+            }
+            if (newly.empty()) {
+                break;
+            }
+            OpmLog::debug(fmt::format("Network: holding in the production solve under {} at report step {} "
+                                      "the nodes whose flow stopped in its solution:{}",
+                                      root.name(), reportStepIdx, newly));
+            auto from = r.node_pressure;
+            for (int n = 1; n <= system.numNodes(); ++n) {
+                if (system.heldPressure(n) > Scalar{0}) {
+                    from[n] = system.heldPressure(n);
+                }
+            }
+            system.finish();
+            r = solvePinning(from);
+        }
         if (!pinned.empty()) {
             std::string names;
             for (const int w : pinned) {
