@@ -1032,7 +1032,10 @@ namespace Opm
             }
 
         } catch (NumericalProblem& e ) {
-            const std::string msg = "Inner well iterations failed for well " + this->name() + " Treat the well as unconverged. ";
+            const std::string msg = fmt::format("Inner well iterations failed for well {} (rank {} of {} sharing it: {}) "
+                                                "Treat the well as unconverged. ", this->name(),
+                                                this->parallel_well_info_.communication().rank(),
+                                                this->parallel_well_info_.communication().size(), e.what());
             deferred_logger.warning("INNER_ITERATION_FAILED", msg);
             converged = false;
             solve_threw = true;
