@@ -49,6 +49,8 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdlib>
+#include <iostream>
 #include <numbers>
 #include <utility>
 
@@ -586,6 +588,55 @@ namespace Opm
     }
 
     template<typename TypeTag>
+    void
+    WellInterface<TypeTag>::
+    rankCheck_(const Simulator& simulator, const WellStateType& well_state,
+               const char* where, std::initializer_list<double> extra) const
+    {
+        static const bool on = std::getenv("OPM_WELL_RANK_CHECK") != nullptr;
+        const auto& comm = this->parallel_well_info_.communication();
+        if (!on || comm.size() < 2) {
+            return;
+        }
+        const auto& ws = well_state.well(this->index_of_well_);
+        double rate_sum = 0.0;
+        for (const auto q : ws.surface_rates) {
+            rate_sum += q;
+        }
+        double primary_sum = 0.0;
+        for (const auto v : this->getPrimaryVars()) {
+            primary_sum += v;
+        }
+        std::vector<double> values{static_cast<double>(this->wellStatus_), static_cast<double>(ws.status),
+                                   static_cast<double>(ws.production_cmode),
+                                   static_cast<double>(this->operability_status_.isOperableAndSolvable()),
+                                   ws.bhp, ws.thp, rate_sum, primary_sum};
+        values.insert(values.end(), extra.begin(), extra.end());
+        for (auto& v : values) {
+            if (!std::isfinite(v)) {
+                v = std::isnan(v) ? 1.5e300 : std::copysign(1.0e300, v);
+            }
+        }
+        auto hi = values;
+        auto lo = values;
+        comm.max(hi.data(), static_cast<int>(hi.size()));
+        comm.min(lo.data(), static_cast<int>(lo.size()));
+        std::string diff;
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (hi[i] != lo[i]) {
+                diff += fmt::format(" [{}] {:.17g}..{:.17g} here {:.17g}", i, lo[i], hi[i], values[i]);
+            }
+        }
+        if (!diff.empty()) {
+            std::cerr << fmt::format("WELL RANK CHECK t={:.6f} it={} well {} rank {}/{} {}:{}\n",
+                                     simulator.time() / 86400.0,
+                                     simulator.problem().iterationContext().iteration(),
+                                     this->name(), comm.rank(), comm.size(), where, diff)
+                      << std::flush;
+        }
+    }
+
+    template<typename TypeTag>
     bool
     WellInterface<TypeTag>::
     updateWellControlAndStatusLocalIteration(const Simulator& simulator,
@@ -597,6 +648,27 @@ namespace Opm
                                              const bool fixed_control,
                                              const bool fixed_status,
                                              const bool solving_with_zero_rate)
+    {
+        this->rankCheck_(simulator, well_state, "before local switching", {static_cast<double>(wqTotal)});
+        const bool changed = this->updateWellControlAndStatusLocalIterationImpl_(
+            simulator, groupStateHelper, inj_controls, prod_controls, wqTotal, well_state,
+            fixed_control, fixed_status, solving_with_zero_rate);
+        this->rankCheck_(simulator, well_state, "after local switching", {static_cast<double>(changed)});
+        return changed;
+    }
+
+    template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    updateWellControlAndStatusLocalIterationImpl_(const Simulator& simulator,
+                                                  const GroupStateHelperType& groupStateHelper,
+                                                  const Well::InjectionControls& inj_controls,
+                                                  const Well::ProductionControls& prod_controls,
+                                                  const Scalar wqTotal,
+                                                  WellStateType& well_state,
+                                                  const bool fixed_control,
+                                                  const bool fixed_status,
+                                                  const bool solving_with_zero_rate)
     {
         OPM_TIMEFUNCTION();
         auto& deferred_logger = groupStateHelper.deferredLogger();
