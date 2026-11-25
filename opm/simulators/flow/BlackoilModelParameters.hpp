@@ -171,6 +171,7 @@ struct NetworkNewtonMaxFailures { static constexpr int value = 3; };
 struct NetworkNewtonRelaxedRetry { static constexpr bool value = false; };
 struct NetworkNewtonPinBlockers { static constexpr int value = 0; };
 struct NetworkNewtonLateGroupChecks { static constexpr int value = 0; };
+struct NetworkNewtonLateGroupSwitch { static constexpr bool value = false; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
 struct NetworkNewtonDampedStep { static constexpr bool value = false; };
 struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
@@ -429,6 +430,10 @@ public:
     /// Past the network's balancing window, balance it again when a production
     /// group is over a rate target; at most this many times per time step.
     int network_newton_late_group_checks_;
+
+    /// Past the balancing window (and the late checks), a production group over
+    /// a rate target goes to OPM's group control for the rest of the attempt.
+    bool network_newton_late_group_switch_;
 
     /// Maximum Newton iterations in one simultaneous network solve.
     int network_newton_max_iterations_;
