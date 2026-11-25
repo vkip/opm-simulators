@@ -346,12 +346,11 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "--group-switch-tolerance, and take another Newton iteration; at most this many "
          "times per time step (0: off)");
     Parameters::Register<Parameters::NetworkNewtonLateGroupSwitch>
-        ("With --network-newton-group-active-set: past the Newton iterations in which the "
-         "network is balanced (and the --network-newton-late-group-checks), a production group "
-         "whose rate exceeds one of its rate targets by more than --group-switch-tolerance is "
-         "handed to the usual group control for the rest of the time step attempt: it is "
-         "switched onto that target, and the wells under it check their group constraints "
-         "again, whatever the network solve decided for them");
+        ("With --network-newton-group-active-set: when the Newton iterations of a time step "
+         "converge with a production group's rate above one of its rate targets by more than "
+         "--group-switch-tolerance, take another iteration in which the group goes to the usual "
+         "group control for the rest of the attempt: its subtree's group controls and its wells' "
+         "group constraints are checked as without the active set");
     Parameters::Register<Parameters::NetworkNewtonMaxIterations>
         ("Maximum Newton iterations in one simultaneous network solve; a solve that has not "
          "converged by then is handed back to the relaxed update for that sub-iteration "

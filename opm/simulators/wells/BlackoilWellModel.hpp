@@ -307,8 +307,12 @@ template<class Scalar> class WellContributions;
             /// --network-newton-late-group-checks / --network-newton-late-group-switch:
             /// what to do, past the network's balancing window, about production
             /// groups over a rate target. Collective.
-            enum class LateGroupAction { None, Balance, Switched, Handed };
+            enum class LateGroupAction { None, Balance, Handed };
             LateGroupAction lateGroupCheck_(int reportStepIdx, DeferredLogger& deferred_logger);
+
+            /// Production groups whose rate exceeds a rate target by more than the
+            /// group switch tolerance; \p over describes them. Collective.
+            std::vector<std::string> overTargetGroups_(int reportStepIdx, std::string& over) const;
 
             /// Whether \p group or a group above it is in late_switched_groups_.
             bool underLateSwitchedGroup_(std::string group, int reportStepIdx) const;
@@ -657,6 +661,10 @@ template<class Scalar> class WellContributions;
             std::tuple<double, double, int> late_group_checks_{-1.0, -1.0, 0};
             // Groups handed to the usual group control past the balancing window in this attempt.
             std::set<std::string> late_switched_groups_{};
+            // Groups over target when the Newton iterations converged, to hand over next iteration.
+            mutable std::vector<std::string> late_pending_groups_{};
+            mutable std::string late_pending_over_{};
+            mutable int late_pending_iteration_{-1};
             double group_tree_balance_time_{0.0};
             long group_tree_balances_{0};
         public:
