@@ -79,6 +79,7 @@
 
 #include <cstddef>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -303,10 +304,14 @@ template<class Scalar> class WellContributions;
                                     DeferredLogger& deferred_logger,
                                     const int reportStepIdx);
 
-            /// --network-newton-late-group-checks: true if, past the network's
-            /// balancing window, a production group is over a rate target and the
-            /// network should be balanced again. Collective.
-            bool lateGroupCheck_(int reportStepIdx, DeferredLogger& deferred_logger);
+            /// --network-newton-late-group-checks / --network-newton-late-group-switch:
+            /// what to do, past the network's balancing window, about production
+            /// groups over a rate target. Collective.
+            enum class LateGroupAction { None, Balance, Switched, Handed };
+            LateGroupAction lateGroupCheck_(int reportStepIdx, DeferredLogger& deferred_logger);
+
+            /// Whether \p group or a group above it is in late_switched_groups_.
+            bool underLateSwitchedGroup_(std::string group, int reportStepIdx) const;
 
             static constexpr int numResDofs = Indices::numEq;
             static constexpr int numWellDofs = numResDofs + 1;//NB will fail for for thermal for now
@@ -650,6 +655,8 @@ template<class Scalar> class WellContributions;
             bool network_relaxed_retry_pending_{false};
             // Late group checks taken in the current time step attempt (time, dt, count).
             std::tuple<double, double, int> late_group_checks_{-1.0, -1.0, 0};
+            // Groups handed to the usual group control past the balancing window in this attempt.
+            std::set<std::string> late_switched_groups_{};
             double group_tree_balance_time_{0.0};
             long group_tree_balances_{0};
         public:
