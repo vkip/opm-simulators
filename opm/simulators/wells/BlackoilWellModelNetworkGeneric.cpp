@@ -805,6 +805,17 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 e[2 + ph] = ws.implicit_ipr_a[pos[ph]];
                 e[5 + ph] = -ws.implicit_ipr_b[pos[ph]];
             }
+            // An inflow linearised where the well hardly flows can have no
+            // slope to speak of (S23CYH: 1e-16, i.e. 4e10 Sm3/d of gas at any
+            // bhp), and one such well takes the whole tree's solve with it.
+            constexpr Scalar max_zero_rate_bhp = 1000.0 * unit::barsa;
+            if (Sys::implausibleInflow({e[2], e[3], e[4]}, {e[5], e[6], e[7]}, max_zero_rate_bhp)) {
+                OpmLog::debug(fmt::format("Network: the inflow of {} at report step {} only stops "
+                                          "above {:.0f} bar; it enters the production solve at "
+                                          "the rates it has", candidates[i].name, reportStepIdx,
+                                          max_zero_rate_bhp / unit::barsa));
+                e[1] = 0.0;
+            }
         }
         e[8] = std::max(-ws.surface_rates[pos[cp]], Scalar{0});
         if (e[1] <= Scalar{0}) {
