@@ -303,6 +303,11 @@ template<class Scalar> class WellContributions;
                                     DeferredLogger& deferred_logger,
                                     const int reportStepIdx);
 
+            /// --network-newton-late-group-checks: true if, past the network's
+            /// balancing window, a production group is over a rate target and the
+            /// network should be balanced again. Collective.
+            bool lateGroupCheck_(int reportStepIdx, DeferredLogger& deferred_logger);
+
             static constexpr int numResDofs = Indices::numEq;
             static constexpr int numWellDofs = numResDofs + 1;//NB will fail for for thermal for now
             using BMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numResDofs>>;
@@ -643,6 +648,8 @@ template<class Scalar> class WellContributions;
             int applied_active_set_update_{-1};
             // --network-newton-relaxed-retry failed the last attempt at this step.
             bool network_relaxed_retry_pending_{false};
+            // Late group checks taken in the current time step attempt (time, dt, count).
+            std::tuple<double, double, int> late_group_checks_{-1.0, -1.0, 0};
             double group_tree_balance_time_{0.0};
             long group_tree_balances_{0};
         public:

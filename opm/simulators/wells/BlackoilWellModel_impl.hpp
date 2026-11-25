@@ -1348,10 +1348,14 @@ namespace Opm {
 
         Dune::Timer networkTimer;
         networkTimer.start();
+        const bool late_balance = this->lateGroupCheck_(simulator_.episodeIndex(), local_deferredLogger);
         const bool well_group_control_changed = updateWellControlsAndNetwork(
-                            /*mandatory_network_balance=*/false,
+                            /*mandatory_network_balance=*/late_balance,
                             dt,
                             local_deferredLogger);
+        if (late_balance) {
+            network_needs_more_balancing_force_another_newton_iteration_ = true;
+        }
         // the control/network update is part of the facility calculations,
         // together with the time step preparation of the wells above
         const double network_time = networkTimer.stop();
@@ -2235,6 +2239,76 @@ namespace Opm {
             changed = changed || changed_this;
         }
         return changed;
+    }
+
+    template<typename TypeTag>
+    bool
+    BlackoilWellModel<TypeTag>::
+    lateGroupCheck_(const int reportStepIdx, DeferredLogger& deferred_logger)
+    {
+        if (param_.network_newton_late_group_checks_ <= 0 || !param_.network_newton_group_active_set_
+            || !this->schedule()[reportStepIdx].network().active()
+            || this->network_.shouldBalance(reportStepIdx)) {
+            return false;
+        }
+        auto& [time, dt, count] = this->late_group_checks_;
+        if (time != simulator_.time() || dt != simulator_.timeStepSize()) {
+            time = simulator_.time();
+            dt = simulator_.timeStepSize();
+            count = 0;
+        }
+        if (count >= param_.network_newton_late_group_checks_) {
+            return false;
+        }
+
+        using CM = Group::ProductionCMode;
+        const auto& pu = this->phaseUsage();
+        const int oil = pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx);
+        const int water = pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx);
+        const int gas = pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+        std::vector<std::tuple<std::string, CM, Scalar>> limits;
+        std::vector<Scalar> rates;
+        for (const auto& name : this->schedule().groupNames(reportStepIdx)) {
+            const auto& group = this->schedule().getGroup(name, reportStepIdx);
+            if (!group.isProductionGroup()) {
+                continue;
+            }
+            const auto controls = group.productionControls(this->summaryState());
+            for (const auto& [mode, target] : {std::pair{CM::ORAT, controls.oil_target},
+                                               std::pair{CM::WRAT, controls.water_target},
+                                               std::pair{CM::GRAT, controls.gas_target},
+                                               std::pair{CM::LRAT, controls.liquid_target}}) {
+                if (!group.has_control(mode) || !(target > 0.0)) {
+                    continue;
+                }
+                const auto sum = [&](const int phase) {
+                    return phase < 0 ? Scalar{0}
+                                     : this->groupStateHelper().sumWellSurfaceRates(group, phase, /*injector=*/false);
+                };
+                limits.emplace_back(name, mode, static_cast<Scalar>(target));
+                rates.push_back(mode == CM::ORAT ? sum(oil) : mode == CM::WRAT ? sum(water)
+                                : mode == CM::GRAT ? sum(gas) : sum(oil) + sum(water));
+            }
+        }
+        if (!rates.empty()) {
+            this->comm().sum(rates.data(), rates.size());
+        }
+        std::string over;
+        for (std::size_t i = 0; i < limits.size(); ++i) {
+            const auto& [name, mode, target] = limits[i];
+            if (rates[i] > target * (1.0 + param_.group_switch_tolerance_)) {
+                over += fmt::format(" {} {} {:.6g}/{:.6g}", name, Group::ProductionCMode2String(mode),
+                                    rates[i] * 86400, target * 86400);
+            }
+        }
+        if (over.empty()) {
+            return false;
+        }
+        ++count;
+        deferred_logger.debug(fmt::format("Network: past the balancing window, over target:{}; "
+                                          "balancing the network again ({} of at most {} this time step)",
+                                          over, count, param_.network_newton_late_group_checks_));
+        return true;
     }
 
     template<typename TypeTag>
