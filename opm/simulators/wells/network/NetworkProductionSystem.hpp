@@ -510,6 +510,22 @@ public:
         return w.ipr_a[ph] + w.ipr_b[ph] * bhp;
     }
 
+    /// Whether a linear inflow q_p = a_p + b_p bhp is unusable: a phase the
+    /// system keeps (b_p at least 1e-6 of the largest) stops flowing only
+    /// above \p max_bhp.
+    static bool implausibleInflow(const std::array<Scalar, NP>& a, const std::array<Scalar, NP>& b,
+                                  const Scalar max_bhp)
+    {
+        const Scalar b_max = -std::min({b[0], b[1], b[2]});
+        for (int ph = 0; ph < NP; ++ph) {
+            if (b_max > Scalar{0} && -b[ph] >= Scalar{1e-6} * b_max && a[ph] > Scalar{0}
+                && -a[ph] / b[ph] > max_bhp) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// Pressure below a branch carrying these phase rates. Production rates are
     /// positive here and negative to the table, as the relaxed path does.
     Scalar tableBhp(const int table, const Scalar thp,
