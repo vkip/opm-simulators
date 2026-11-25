@@ -361,6 +361,7 @@ namespace Opm {
         this->switched_prod_groups_.clear();
         this->switched_inj_groups_.clear();
         this->late_switched_groups_.clear();
+        this->late_pending_groups_.clear();
         this->network_.useHoldDyingNodes(param_.network_hold_dying_nodes_);
         this->network_.beginTimeStep();
         this->groupStateHelper().setSwitchTolerance(param_.group_switch_tolerance_);
@@ -1354,7 +1355,7 @@ namespace Opm {
                             /*mandatory_network_balance=*/late == LateGroupAction::Balance,
                             dt,
                             local_deferredLogger);
-        if (late == LateGroupAction::Balance || late == LateGroupAction::Switched
+        if (late == LateGroupAction::Balance
             || (late == LateGroupAction::Handed && well_group_control_changed)) {
             network_needs_more_balancing_force_another_newton_iteration_ = true;
         }
@@ -1944,6 +1945,19 @@ namespace Opm {
             // the well_group_control_changed info is already communicated
             report.setWellGroupTargetsViolated(this->lastReport().well_group_control_changed);
             report.setNetworkNotYetBalancedForceAnotherNewtonIteration(network_needs_more_balancing_force_another_newton_iteration_);
+            const int episodeIdx = simulator_.episodeIndex();
+            if (report.converged() && param_.network_newton_late_group_switch_
+                && param_.network_newton_group_active_set_ && this->schedule()[episodeIdx].network().active()) {
+                auto groups = this->overTargetGroups_(episodeIdx, this->late_pending_over_);
+                std::erase_if(groups, [&](const std::string& g) {
+                    return !this->late_switched_groups_.empty() && this->underLateSwitchedGroup_(g, episodeIdx);
+                });
+                if (!groups.empty()) {
+                    this->late_pending_groups_ = std::move(groups);
+                    this->late_pending_iteration_ = simulator_.problem().iterationContext().iteration();
+                    report.setNetworkNotYetBalancedForceAnotherNewtonIteration(true);
+                }
+            }
         }
 
         if (this->terminal_output_) {
@@ -2044,6 +2058,15 @@ namespace Opm {
         while(!changed_well_group && iter < max_iter) {
             if (check_groups) {
                 changed_well_group = updateGroupControls(fieldGroup, deferred_logger, episodeIdx);
+            } else {
+                // Groups handed over after converging above target: checked as without the active set.
+                for (const auto& name : this->late_switched_groups_) {
+                    const auto& group = this->schedule().getGroup(name, episodeIdx);
+                    if (name == "FIELD" || !this->underLateSwitchedGroup_(group.parent(), episodeIdx)) {
+                        changed_well_group = updateGroupControls(group, deferred_logger, episodeIdx)
+                            || changed_well_group;
+                    }
+                }
             }
 
             // Check wells' group constraints and communicate.
@@ -2249,27 +2272,10 @@ namespace Opm {
     }
 
     template<typename TypeTag>
-    typename BlackoilWellModel<TypeTag>::LateGroupAction
+    std::vector<std::string>
     BlackoilWellModel<TypeTag>::
-    lateGroupCheck_(const int reportStepIdx, DeferredLogger& deferred_logger)
+    overTargetGroups_(const int reportStepIdx, std::string& over) const
     {
-        if ((param_.network_newton_late_group_checks_ <= 0 && !param_.network_newton_late_group_switch_)
-            || !param_.network_newton_group_active_set_
-            || !this->schedule()[reportStepIdx].network().active()
-            || this->network_.shouldBalance(reportStepIdx)) {
-            return LateGroupAction::None;
-        }
-        auto& [time, dt, count] = this->late_group_checks_;
-        if (time != simulator_.time() || dt != simulator_.timeStepSize()) {
-            time = simulator_.time();
-            dt = simulator_.timeStepSize();
-            count = 0;
-        }
-        const bool balance = count < param_.network_newton_late_group_checks_;
-        if (!balance && !param_.network_newton_late_group_switch_) {
-            return LateGroupAction::None;
-        }
-
         using CM = Group::ProductionCMode;
         const auto& pu = this->phaseUsage();
         const int oil = pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx);
@@ -2302,7 +2308,7 @@ namespace Opm {
         if (!rates.empty()) {
             this->comm().sum(rates.data(), rates.size());
         }
-        std::string over;
+        over.clear();
         std::vector<std::string> over_groups;
         for (std::size_t i = 0; i < limits.size(); ++i) {
             const auto& [name, mode, target] = limits[i];
@@ -2314,66 +2320,62 @@ namespace Opm {
                 }
             }
         }
-        if (over.empty()) {
-            return LateGroupAction::None;
-        }
-        if (balance) {
-            ++count;
-            if (this->terminal_output_) {
-                deferred_logger.debug(fmt::format("Network: past the balancing window, over target:{}; "
-                                                  "balancing the network again ({} of at most {} this time step)",
-                                                  over, count, param_.network_newton_late_group_checks_));
-            }
-            return LateGroupAction::Balance;
-        }
+        return over_groups;
+    }
 
-        // The network solve's estimates were off: let the usual group control,
-        // which works from the wells' own rates, put the groups on their targets.
-        std::string handed;
-        for (const auto& name : over_groups) {
-            if (this->late_switched_groups_.insert(name).second) {
-                handed += " " + name;
-            }
-        }
-        this->updateGroupRatesFromWellState(reportStepIdx);
-        const auto before = [&] {
-            std::vector<CM> modes;
-            for (const auto& name : over_groups) {
-                modes.push_back(this->groupState().production_control(name));
-            }
-            return modes;
-        }();
-        bool switched = false;
-        for (const auto& name : over_groups) {
-            switched = BlackoilWellModelConstraints(*this).updateGroupIndividualControl(
-                           this->schedule().getGroup(name, reportStepIdx), reportStepIdx,
-                           param_.max_number_of_group_switches_, /*update_group_switching_log=*/true,
-                           this->switched_inj_groups_, this->switched_prod_groups_,
-                           this->closed_offending_wells_, this->groupState(), this->wellState(),
-                           deferred_logger)
-                || switched;
-        }
-        if (switched) {
-            this->updateAndCommunicate(reportStepIdx);
-        }
-        if (!switched && handed.empty()) {
+    template<typename TypeTag>
+    typename BlackoilWellModel<TypeTag>::LateGroupAction
+    BlackoilWellModel<TypeTag>::
+    lateGroupCheck_(const int reportStepIdx, DeferredLogger& deferred_logger)
+    {
+        if (!param_.network_newton_group_active_set_ || !this->schedule()[reportStepIdx].network().active()) {
             return LateGroupAction::None;
         }
-        if (this->terminal_output_) {
-            std::string to;
-            for (std::size_t i = 0; i < over_groups.size(); ++i) {
-                const auto now = this->groupState().production_control(over_groups[i]);
-                if (now != before[i]) {
-                    to += fmt::format(" {} {}>{}", over_groups[i], Group::ProductionCMode2String(before[i]),
-                                      Group::ProductionCMode2String(now));
+        // The Newton iterations converged with these groups over target (getWellConvergence):
+        // the network solve's estimates were off, so the usual group control, which works
+        // from the wells' own rates, takes them over for the rest of the attempt.
+        if (!this->late_pending_groups_.empty()) {
+            // Only from the convergence check of the previous Newton iteration, not the pre-step balance.
+            const bool due = simulator_.problem().iterationContext().iteration() == this->late_pending_iteration_ + 1;
+            std::string handed;
+            for (const auto& name : this->late_pending_groups_) {
+                if (due && this->late_switched_groups_.insert(name).second) {
+                    handed += " " + name;
                 }
             }
-            deferred_logger.debug(fmt::format("Network: past the balancing window, over target:{}; "
-                                              "group control takes over{}{}",
-                                              over, handed.empty() ? "" : " under" + handed,
-                                              to.empty() ? "" : "; switched" + to));
+            this->late_pending_groups_.clear();
+            if (handed.empty()) {
+                return LateGroupAction::None;
+            }
+            if (this->terminal_output_) {
+                deferred_logger.debug(fmt::format("Network: converged over target:{}; group control takes "
+                                                  "over under{}", this->late_pending_over_, handed));
+            }
+            return LateGroupAction::Handed;
         }
-        return switched ? LateGroupAction::Switched : LateGroupAction::Handed;
+        if (param_.network_newton_late_group_checks_ <= 0 || this->network_.shouldBalance(reportStepIdx)) {
+            return LateGroupAction::None;
+        }
+        auto& [time, dt, count] = this->late_group_checks_;
+        if (time != simulator_.time() || dt != simulator_.timeStepSize()) {
+            time = simulator_.time();
+            dt = simulator_.timeStepSize();
+            count = 0;
+        }
+        if (count >= param_.network_newton_late_group_checks_) {
+            return LateGroupAction::None;
+        }
+        std::string over;
+        if (this->overTargetGroups_(reportStepIdx, over).empty()) {
+            return LateGroupAction::None;
+        }
+        ++count;
+        if (this->terminal_output_) {
+            deferred_logger.debug(fmt::format("Network: past the balancing window, over target:{}; "
+                                              "balancing the network again ({} of at most {} this time step)",
+                                              over, count, param_.network_newton_late_group_checks_));
+        }
+        return LateGroupAction::Balance;
     }
 
     template<typename TypeTag>

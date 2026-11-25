@@ -431,8 +431,8 @@ public:
     /// group is over a rate target; at most this many times per time step.
     int network_newton_late_group_checks_;
 
-    /// Past the balancing window (and the late checks), a production group over
-    /// a rate target goes to OPM's group control for the rest of the attempt.
+    /// A production group above a rate target when the Newton iterations converge
+    /// goes to OPM's group control for the rest of the attempt.
     bool network_newton_late_group_switch_;
 
     /// Maximum Newton iterations in one simultaneous network solve.
