@@ -2593,7 +2593,11 @@ namespace Opm {
                         simulator_, this->groupStateHelper(), this->wellState()
                     );
                 } catch (const std::exception& e) {
-                    const std::string msg = "Compute initial well solution for " + well->name() + " initially failed. Continue with the previous rates";
+                    const std::string msg = fmt::format("Compute initial well solution for {} initially failed "
+                                                        "(rank {} of {} sharing it: {}). Continue with the previous rates",
+                                                        well->name(),
+                                                        well->parallelWellInfo().communication().rank(),
+                                                        well->parallelWellInfo().communication().size(), e.what());
                     deferred_logger.warning("WELL_INITIAL_SOLVE_FAILED", msg);
                 }
             }
