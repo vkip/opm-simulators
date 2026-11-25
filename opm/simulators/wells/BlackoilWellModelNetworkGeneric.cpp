@@ -1355,6 +1355,13 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         // A node whose flow dies in the solution is held where the pressure
         // update would hold it, and the tree solved again.
         for (int round = 0; round < 3 && r.converged && this->hold_dying_nodes_; ++round) {
+            // Lift gas a node adds outlives its wells' flow; it is not theirs.
+            std::vector<Scalar> lift(system.numNodes() + 1, Scalar{0});
+            for (const auto& w : system.wells()) {
+                for (int k = w.node; k > 0; k = system.nodes()[k].parent) {
+                    lift[k] += w.efficiency * w.lift_gas;
+                }
+            }
             std::string newly;
             for (int n = 1; n <= system.numNodes(); ++n) {
                 const auto h = this->hold_.find(order[n]);
@@ -1363,10 +1370,12 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                     continue;
                 }
                 const Scalar liquid = std::abs(r.state[system.qIdx(n, 0)]) + std::abs(r.state[system.qIdx(n, 1)]);
-                const Scalar gas = std::abs(r.state[system.qIdx(n, 2)]);
+                const Scalar gas = std::max(std::abs(r.state[system.qIdx(n, 2)]) - lift[n], Scalar{0});
                 constexpr Scalar dead = 0.01;   // as holdDyingNode_()
-                const bool dying = h->second.liquid > Scalar{0} ? liquid <= dead * h->second.liquid
-                                                                : gas <= dead * h->second.gas;
+                // Every phase it carried has to have stopped: the system drops a gas
+                // well's negligible oil and water, so its liquid alone reads as dead.
+                const bool dying = (!(h->second.liquid > Scalar{0}) || liquid <= dead * h->second.liquid)
+                                && (!(h->second.gas > Scalar{0}) || gas <= dead * h->second.gas);
                 if (!dying) {
                     continue;
                 }
