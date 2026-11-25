@@ -3243,6 +3243,50 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
         // OPM_NETWORK_PIN=N: only the analytic solve as the simulator runs it, pinning
         // the wells that block it at their current rates, up to N times.
         if (pin_rounds > 0) {
+            // OPM_NETWORK_SANITIZE: a well whose inflow only stops above 1000 bar enters
+            // at its rate as a node source, as in the simulator (the dump has only q_start).
+            if (std::getenv("OPM_NETWORK_SANITIZE") != nullptr) {
+                std::ifstream again(file);
+                std::vector<std::string> lines;
+                for (std::string l; std::getline(again, l);) { lines.push_back(l); }
+                std::vector<std::size_t> node_line;
+                std::vector<std::array<double, 3>> extra;
+                std::vector<char> drop(lines.size(), 0);
+                for (std::size_t k = 0; k < lines.size(); ++k) {
+                    std::istringstream ls(lines[k]);
+                    std::vector<std::string> t{std::istream_iterator<std::string>(ls), {}};
+                    if (!t.empty() && t[0] == "node") { node_line.push_back(k); extra.push_back({}); }
+                    if (t.size() < 26 || t[0] != "well") { continue; }
+                    const std::array<double, 3> a{std::stod(t[5]), std::stod(t[6]), std::stod(t[7])};
+                    const std::array<double, 3> b{std::stod(t[8]), std::stod(t[9]), std::stod(t[10])};
+                    if (NetworkSolve::ProductionSystem<double>::implausibleInflow(a, b, convert::from(1000.0, bars))) {
+                        drop[k] = 1;
+                        extra[std::stoi(t[2])][std::stoi(t[25])] += std::stod(t[15]) * std::stod(t[21]);
+                        BOOST_TEST_MESSAGE("    " << t[1] << " enters as a source of " << std::stod(t[21]) * 86400.0);
+                    }
+                }
+                std::string text;
+                for (std::size_t k = 1; k < lines.size(); ++k) {
+                    if (drop[k]) { continue; }
+                    const auto it = std::find(node_line.begin(), node_line.end(), k);
+                    if (it != node_line.end()) {
+                        std::istringstream ls(lines[k]);
+                        std::vector<std::string> t{std::istream_iterator<std::string>(ls), {}};
+                        const auto n = static_cast<std::size_t>(std::distance(node_line.begin(), it));
+                        for (int ph = 0; ph < 3; ++ph) {
+                            t[6 + ph] = fmt::format("{:.17g}", std::stod(t[6 + ph]) + extra[n][ph]);
+                        }
+                        std::string joined;
+                        for (const auto& s : t) { joined += s + ' '; }
+                        text += joined + '\n';
+                    } else {
+                        text += lines[k] + '\n';
+                    }
+                }
+                std::istringstream is(text);
+                pn = NetworkSolve::readProduction<double>(is, props, units).first;
+                pn.setAnalyticJacobian(true);
+            }
             std::vector<int> pinned;
             const auto rp = NetworkSolve::solvePinningBlockers(pn, guess, {1e-2, 50, 8},
                                                                NetworkSolve::FullStep{}, pin_rounds, pinned);
