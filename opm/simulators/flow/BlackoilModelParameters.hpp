@@ -170,6 +170,7 @@ struct NetworkGroupControl { static constexpr bool value = false; };
 struct NetworkNewtonMaxFailures { static constexpr int value = 3; };
 struct NetworkNewtonRelaxedRetry { static constexpr bool value = false; };
 struct NetworkNewtonPinBlockers { static constexpr int value = 0; };
+struct NetworkNewtonLateGroupChecks { static constexpr int value = 0; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
 struct NetworkNewtonDampedStep { static constexpr bool value = false; };
 struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
@@ -424,6 +425,10 @@ public:
     /// Re-solves of a failed production network solve with the wells blocking
     /// it pinned at their current rates; 0 off.
     int network_newton_pin_blockers_;
+
+    /// Past the network's balancing window, balance it again when a production
+    /// group is over a rate target; at most this many times per time step.
+    int network_newton_late_group_checks_;
 
     /// Maximum Newton iterations in one simultaneous network solve.
     int network_newton_max_iterations_;
