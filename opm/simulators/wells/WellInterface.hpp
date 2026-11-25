@@ -315,6 +315,16 @@ public:
                                                   const bool fixed_status,
                                                   const bool solving_with_zero_rate);
 
+    bool updateWellControlAndStatusLocalIterationImpl_(const Simulator& simulator,
+                                                       const GroupStateHelperType& groupStateHelper,
+                                                       const Well::InjectionControls& inj_controls,
+                                                       const Well::ProductionControls& prod_controls,
+                                                       const Scalar WQTotal,
+                                                       WellStateType& well_state,
+                                                       const bool fixed_control,
+                                                       const bool fixed_status,
+                                                       const bool solving_with_zero_rate);
+
     virtual void updatePrimaryVariables(const GroupStateHelperType& groupStateHelper) = 0;
 
     virtual void calculateExplicitQuantities(const Simulator& simulator,
@@ -577,6 +587,12 @@ protected:
                                             const GroupStateHelperType& groupStateHelper,
                                             const SummaryState& summary_state,
                                             WellStateType& well_state);
+
+    /// OPM_WELL_RANK_CHECK: report to stderr when the ranks sharing this well
+    /// hold different well state, status or primary variables (plus \p extra)
+    /// at \p where. Collective over the well's ranks.
+    void rankCheck_(const Simulator& simulator, const WellStateType& well_state,
+                    const char* where, std::initializer_list<double> extra = {}) const;
 
     bool solveWellWithBhp(const Simulator& simulator,
                           const double dt,

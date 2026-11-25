@@ -1926,6 +1926,8 @@ namespace Opm
             deferred_logger.debug(message);
             this->primary_variables_.outputLowLimitPressureSegments(deferred_logger);
         }
+        this->rankCheck_(simulator, well_state, "after the switching solve",
+                         {static_cast<double>(it), static_cast<double>(switch_count), static_cast<double>(converged)});
 
         return converged;
     }
