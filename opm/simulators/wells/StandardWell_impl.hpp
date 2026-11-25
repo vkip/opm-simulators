@@ -2630,6 +2630,8 @@ namespace Opm
             deferred_logger.debug(message);
             // add operability here as well ?
         }
+        this->rankCheck_(simulator, well_state, "after the switching solve",
+                         {static_cast<double>(it), static_cast<double>(switch_count), static_cast<double>(converged)});
         return converged;
     }
 
