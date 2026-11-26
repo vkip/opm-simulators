@@ -1663,10 +1663,22 @@ namespace Opm {
     prepareWellsBeforeAssembling(const double dt)
     {
         OPM_TIMEFUNCTION();
+        // A rank that left this loop at a failing well would meet the next
+        // distributed well's collectives alone: finish it, then fail together.
+        std::string failed;
         for (auto& well : well_container_) {
-            well->prepareWellBeforeAssembling(
-                simulator_, dt, this->groupStateHelper(), this->wellState()
-            );
+            try {
+                well->prepareWellBeforeAssembling(
+                    simulator_, dt, this->groupStateHelper(), this->wellState()
+                );
+            } catch (const std::exception& e) {
+                failed += fmt::format(" {} ({})", well->name(), e.what());
+            }
+        }
+        if (this->comm().max(failed.empty() ? 0 : 1) > 0) {
+            const std::string msg = failed.empty() ? std::string{"A well solve failed on another rank"}
+                                                   : "Well solves failed:" + failed;
+            OPM_THROW_NOLOG(NumericalProblem, msg);
         }
     }
 
