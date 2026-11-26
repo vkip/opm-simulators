@@ -227,6 +227,7 @@ update(const bool mandatory_network_balance,
         this->useNewtonLineSearch(well_model_.param().network_newton_line_search_);
         this->useNewtonGroupActiveSet(solver_mode == "newton"
                                       && well_model_.param().network_newton_group_active_set_);
+        this->useActiveSetActualRates(well_model_.param().network_newton_active_set_actual_rates_);
         this->setGroupSwitchTolerance(well_model_.param().group_switch_tolerance_);
         this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
         this->useBalancerBackpressure(well_model_.param().network_group_tree_balancer_
