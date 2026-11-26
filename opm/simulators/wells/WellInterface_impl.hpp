@@ -810,7 +810,7 @@ namespace Opm
         // one that branches alone pairs its collectives with the wrong ones.
         const auto& well_comm = this->parallel_well_info_.communication();
         const auto onAll = [&well_comm](const bool b)
-        { return well_comm.size() < 2 || well_comm.min(b ? 1 : 0) == 1; };
+        { return well_comm.size() < 2 ? b : well_comm.min(b ? 1 : 0) == 1; };
         const auto onAny = [&well_comm](const bool b)
         { return well_comm.size() < 2 ? b : well_comm.max(b ? 1 : 0) == 1; };
 
