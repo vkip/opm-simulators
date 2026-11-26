@@ -1189,6 +1189,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     std::vector<char> as_free(system.numWells(), 0);   // shares in its groups' targets
     std::vector<Scalar> as_eff(system.numWells(), Scalar{0});
     std::vector<std::array<Scalar, 4>> as_guide(system.numWells(), std::array<Scalar, 4>{});
+    std::vector<int> as_group_of(system.numWells(), -1);
     std::string as_unsupported;
     if (active_set) {
         std::map<std::string, int> gidx;
@@ -1252,7 +1253,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             const auto& well = schedule.getWell(sw.name, reportStepIdx);
             as_free[w] = !sw.pinned && !sw.shut && !sw.candidate && sw.ipr_b[sw.cp] < Scalar{0}
                 && well.isAvailableForGroupControl();
-            as_groups[addGroup(well.groupName())].wells.push_back(w);
+            as_group_of[w] = addGroup(well.groupName());
+            as_groups[as_group_of[w]].wells.push_back(w);
         }
         // Producers under these groups that are not in this solve load them
         // with what they produce now, efficiency-weighted at each level.
@@ -1408,6 +1410,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     }
 
     Dune::Timer solve_timer;
+    // Set while the group active set's exact group rows are in the system.
+    bool exact_rows = false;
     solve_timer.start();
     auto solveOnce = [&](const std::vector<Scalar>& start) {
         std::vector<int> pinned;
@@ -1423,7 +1427,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         // where it starts; the decision is revisited between solves. A decision
         // that does not settle, or a solve that fails, goes back to switching.
         auto solveDecided = [&](const std::vector<Scalar>& from) {
-            if (!this->newton_fixed_controls_) {
+            if (!this->newton_fixed_controls_ && !exact_rows) {
                 return solvePinning(from);
             }
             ++this->newton_fixed_solves_;
@@ -1566,10 +1570,18 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         int solves = 1;
         bool settled = false;
         std::string limits_seen;
-        for (int outer = 0; outer < 6 && result.converged; ++outer) {
+        // --network-newton-exact-group-targets: the decided groups' targets are rows of
+        // the solve and the limited wells take their shares at the rows' multipliers.
+        const bool exact = this->newton_exact_targets_;
+        // A held well that is on its share in the solution (with exact rows a held
+        // well may end on its own control instead).
+        const auto onShare = [&](const int w) {
+            return held[w].first >= 0 && (!exact || system.control(w) == Sys::Control::Pool);
+        };
+        for (int outer = 0; outer < (exact ? 4 : 6) && result.converged; ++outer) {
             std::vector<std::array<Scalar, 3>> q(nw);
             for (int w = 0; w < nw; ++w) {
-                q[w] = held[w].first >= 0
+                q[w] = onShare(w)
                     ? deliverable(w, result.node_pressure[system.wells()[w].node])
                     : result.well_phase_rates[w];
                 if (actual_floor) {
@@ -1620,6 +1632,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             }
             std::vector<std::pair<int, Scalar>> next(nw, {-1, Scalar{0}});
             std::vector<Group::ProductionCMode> next_mode(ng, Group::ProductionCMode::NONE);
+            std::vector<int> next_b(ng, -1);
+            std::vector<Scalar> next_cap(ng, Scalar{0});   // in the group's own frame
             std::function<void(int, int, Scalar)> distribute = [&](const int k, const int pm, const Scalar cap) {
                 const auto& g = as_groups[k];
                 // A group on a target stays on it down to (1 - tol) of it, one
@@ -1663,6 +1677,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 }
                 next_mode[k] = from_parent ? Group::ProductionCMode::FLD : as_modes[b];
                 const Scalar cap_b = f * raw[k][b];
+                next_b[k] = b;
+                next_cap[k] = cap_b;
                 // Members: the wells that take shares and the subgroups that
                 // answer to this group; the rest is fixed.
                 std::vector<Scalar> mg, own;
@@ -1716,18 +1732,74 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
 
             bool same = std::equal(cmode.begin(), cmode.end(), next_mode.begin());
             for (int w = 0; w < nw && same; ++w) {
+                // With exact rows the shares follow from the multipliers; the
+                // decision is which groups are on what and which wells are held.
                 same = next[w].first == held[w].first
-                    && std::abs(next[w].second - held[w].second)
-                           <= Scalar{1e-3} * std::max(next[w].second, held[w].second) + Scalar{1e-12};
+                    && (exact || std::abs(next[w].second - held[w].second)
+                                     <= Scalar{1e-3} * std::max(next[w].second, held[w].second) + Scalar{1e-12});
             }
             cmode = next_mode;
             if (same) {
                 settled = true;
                 break;
             }
+            held = next;
+            if (exact) {
+                // One row per decided group, parents first (a group's index is
+                // above its parent's); every well under it counts in its rate with
+                // its efficiency into the group.
+                std::vector<std::vector<std::pair<int, Scalar>>> members(ng);
+                for (int w = 0; w < nw; ++w) {
+                    Scalar f = as_eff[w];
+                    for (int k = as_group_of[w]; k >= 0; k = as_groups[k].parent) {
+                        members[k].emplace_back(w, f);
+                        f *= as_groups[k].gefac;
+                    }
+                }
+                system.clearPools();
+                std::vector<int> row(ng, -1);
+                for (int k = 0; k < ng; ++k) {
+                    if (next_mode[k] == Group::ProductionCMode::NONE || next_b[k] < 0) {
+                        continue;
+                    }
+                    const int b = next_b[k];
+                    typename Sys::Pool p;
+                    p.name = as_groups[k].name;
+                    p.mode = limit_modes[b];
+                    p.target = next_cap[k];
+                    p.exact = true;
+                    p.members = std::move(members[k]);
+                    p.fixed = modeRate(as_groups[k].other, b);
+                    if (next_mode[k] == Group::ProductionCMode::FLD && as_groups[k].parent >= 0) {
+                        p.parent = row[as_groups[k].parent];
+                        p.guide = next_cap[k];
+                    }
+                    row[k] = system.addPool(std::move(p));
+                }
+                for (int w = 0; w < nw; ++w) {
+                    if (!as_free[w]) {
+                        continue;
+                    }
+                    auto& sw = system.wellToModify(w);
+                    sw.pinned = false;
+                    sw.oil_rate_limit = own_limit[w];
+                    sw.guide = own_guide_cp[w];
+                    if (held[w].first >= 0 && row[as_group_of[w]] >= 0) {
+                        sw.pool = row[as_group_of[w]];
+                        sw.pool_guide = held[w].second;
+                    } else {
+                        held[w] = {-1, Scalar{0}};
+                    }
+                }
+                exact_rows = true;
+                system.finish();
+                result = solveOnce(result.node_pressure);
+                exact_rows = false;
+                ++solves;
+                continue;
+            }
             // Hold the wells at their shares, in their control phase on their
             // inflow line; release the others.
-            held = next;
             for (int w = 0; w < nw; ++w) {
                 auto& sw = system.wellToModify(w);
                 const int m = held[w].first;
@@ -1795,11 +1867,12 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 if (m < 0) {
                     continue;
                 }
+                const Scalar share = exact ? modeRate(result.well_phase_rates[w], m) : held[w].second;
                 const Scalar can = modeRate(deliverable(w, result.node_pressure[system.wells()[w].node]), m);
-                if (can < (Scalar{1} - tol) * held[w].second) {
+                if (can < (Scalar{1} - tol) * share) {
                     ++short_held;
                     issues += fmt::format(" {} held at {:.6g} delivers {:.6g};", system.wells()[w].name,
-                                          held[w].second * unit::day, can * unit::day);
+                                          share * unit::day, can * unit::day);
                 }
             }
             OpmLog::debug(fmt::format("NetworkCheck under {} at report step {} (solution): {}", root.name(),
@@ -1822,14 +1895,15 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             }
             for (int w = 0; w < nw; ++w) {
                 if (as_free[w]) {
-                    set.wells[system.wells()[w].name] = held[w].first >= 0;
-                    n_held += held[w].first >= 0 ? 1 : 0;
+                    set.wells[system.wells()[w].name] = onShare(w);
+                    n_held += onShare(w) ? 1 : 0;
                 }
             }
             OpmLog::debug(fmt::format("Network: group active set under {} at report step {} after {} "
-                                      "solves{}{}: on target{}; following their parents{}; {} wells held; "
+                                      "solves{}{}{}: on target{}; following their parents{}; {} wells held; "
                                       "deliverable/target{}",
                                       root.name(), reportStepIdx, solves,
+                                      exact ? " with exact group rows" : "",
                                       settled ? "" : " (shares not settled)",
                                       actual_floor ? " (wells at no less than their rates now)" : "",
                                       on.empty() ? " none" : on, fld.empty() ? " none" : fld, n_held,
