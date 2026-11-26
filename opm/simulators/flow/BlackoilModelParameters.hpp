@@ -176,6 +176,7 @@ template<class Scalar>
 struct NetworkNewtonLateGroupSwitchTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonActiveSetActualRates { static constexpr bool value = false; };
 struct NetworkNewtonFixedControls { static constexpr bool value = false; };
+struct NetworkNewtonExactGroupTargets { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonIprTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonReopenCandidates { static constexpr bool value = false; };
@@ -456,6 +457,10 @@ public:
     /// Keep each well's control through a Newton network solve, decided from its
     /// start; re-decide and solve again outside the Newton until it holds.
     bool network_newton_fixed_controls_;
+
+    /// The group active set's decided groups as exact target rows of the network
+    /// solve, with the limited wells on their shares at the rows' multipliers.
+    bool network_newton_exact_group_targets_;
 
     /// Relative tolerance on the inflow lines the Newton network solve used, at the
     /// wells' re-solved operating points; above it the network is solved again.
