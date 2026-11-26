@@ -739,7 +739,9 @@ namespace Opm
             const Scalar bhp = well_state.well(this->index_of_well_).bhp;
             Scalar prod_limit = prod_controls.bhp_limit;
             Scalar inj_limit = inj_controls.bhp_limit;
-            const bool has_thp = this->wellHasTHPConstraints(summary_state);
+            // A solve at a fixed control asks whether the well flows at that control.
+            const bool has_thp = !(fixed_control && this->param_.reopen_ignore_thp_at_fixed_control_)
+                && this->wellHasTHPConstraints(summary_state);
             if (has_thp){
                 std::vector<Scalar> rates(this->num_conservation_quantities_);
                 if (this->isInjector()){
@@ -1449,6 +1451,49 @@ namespace Opm
                                           thp0 / unit::barsa, (*g0 - thp0) / unit::barsa,
                                           lo / unit::barsa,
                                           gl.has_value() ? gap / unit::barsa : -1.0));
+    }
+
+    template<typename TypeTag>
+    void
+    WellInterface<TypeTag>::
+    computeNetworkTrialIpr(const Simulator& simulator,
+                           const GroupStateHelperType& groupStateHelper,
+                           WellStateType& well_state)
+    {
+        const auto& summary_state = simulator.vanguard().summaryState();
+        auto& ws = well_state.well(this->index_of_well_);
+        const auto saved_ws = ws;
+        const auto saved_status = this->wellStatus_;
+        const auto saved_operability = this->operability_status_;
+        const auto saved_limit = this->getDynamicThpLimit();
+        using TrialIpr = std::pair<std::vector<Scalar>, std::vector<Scalar>>;
+        std::optional<TrialIpr> trial;
+        int flows = 0;
+        try {
+            const Scalar thp0 = this->getTHPConstraint(summary_state);
+            this->setDynamicThpLimit(std::max(Scalar{0.25} * thp0, Scalar{1} * unit::barsa));
+            this->openWell();
+            this->operability_status_.use_vfpexplicit = true;
+            if (estimateOperableBhp(simulator, simulator.timeStepSize(), groupStateHelper,
+                                    summary_state, well_state).has_value()) {
+                trial = TrialIpr{ws.implicit_ipr_a, ws.implicit_ipr_b};
+                flows = 1;
+            }
+        } catch (const std::exception& e) {
+            groupStateHelper.deferredLogger().debug(fmt::format("    {}: trial inflow solve failed: {}",
+                                                                this->name(), e.what()));
+        }
+        // Every rank of a distributed well keeps the same answer.
+        const auto& well_comm = this->parallel_well_info_.communication();
+        if ((well_comm.size() > 1 ? well_comm.min(flows) : flows) == 0) {
+            trial.reset();
+        }
+        ws = saved_ws;
+        this->wellStatus_ = saved_status;
+        this->operability_status_ = saved_operability;
+        this->setDynamicThpLimit(saved_limit);
+        updatePrimaryVariables(groupStateHelper);
+        this->setNetworkTrialIpr(std::move(trial));
     }
 
     template<typename TypeTag>
