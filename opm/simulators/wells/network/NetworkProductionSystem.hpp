@@ -97,6 +97,8 @@ public:
         Scalar fixed = 0.0;
         int parent = -1;
         Scalar guide = 0.0;
+        /// The multiplier a solve starts from (keepExactMultipliers()).
+        Scalar start = 1.0;
     };
 
     struct Well
@@ -958,10 +960,14 @@ public:
         std::vector<Scalar> pool_share(n, unbounded);
         for (int k = 0; k < numPools(); ++k) {
             if (pools_[k].exact) {
-                // The shares were decided outside the solve; this is the one at multiplier one.
+                // The shares were decided outside the solve; the row's multiplier
+                // scales them. Read at the iterate: with fixed controls that is the
+                // start (multiplier one) and each converged solution, where a well
+                // the multiplier has pushed past its tubing has to leave its share.
+                const Scalar lambda = std::max(x[poolIdx(k)], Scalar{0});
                 for (int w = 0; w < n; ++w) {
                     if (wells_[w].pool == k && !wells_[w].pinned && !wells_[w].shut) {
-                        pool_share[w] = modeToCp(wells_[w], wells_[w].pool_guide);
+                        pool_share[w] = modeToCp(wells_[w], wells_[w].pool_guide * lambda);
                     }
                 }
                 continue;
@@ -1174,7 +1180,7 @@ public:
         }
         x[lambdaIdx()] = lambda0();
         for (int k = 0; k < numPools(); ++k) {
-            x[poolIdx(k)] = Scalar{1};
+            x[poolIdx(k)] = pools_[k].start;
         }
         // A choke starts closed if the guess already carries more oil than the
         // target; updateControls() settles it from the wells' allowances.
@@ -1420,6 +1426,17 @@ public:
     /// Decide every well's control on the first iterate of a solve and keep it
     /// for the rest of that solve (finish() starts a new decision).
     void setFixedControls(const bool on) { fixed_controls_ = on; }
+
+    /// The next solve starts the exact rows at the multipliers of \p x, so
+    /// that the controls it decides there see the shares they scale to.
+    void keepExactMultipliers(const State& x)
+    {
+        for (int k = 0; k < numPools(); ++k) {
+            if (pools_[k].exact) {
+                pools_[k].start = std::max(x[poolIdx(k)], Scalar{0});
+            }
+        }
+    }
 
     /// Whether the control rule, applied afresh at \p x, would move any well.
     bool controlsWouldChange(const State& x) const
