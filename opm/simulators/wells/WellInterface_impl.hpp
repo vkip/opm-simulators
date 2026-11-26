@@ -806,6 +806,14 @@ namespace Opm
 
         deferred_logger.info(fmt::format("Well {} is being tested {}.", this->name(), when));
 
+        // A distributed well's ranks take each decision of the test together;
+        // one that branches alone pairs its collectives with the wrong ones.
+        const auto& well_comm = this->parallel_well_info_.communication();
+        const auto onAll = [&well_comm](const bool b)
+        { return well_comm.size() < 2 || well_comm.min(b ? 1 : 0) == 1; };
+        const auto onAny = [&well_comm](const bool b)
+        { return well_comm.size() < 2 ? b : well_comm.max(b ? 1 : 0) == 1; };
+
         GroupStateHelperType groupStateHelper_copy = groupStateHelper;
         WellStateType well_state_copy = well_state;
         // Ensure that groupStateHelper uses well_state_copy as WellState for the well testing
@@ -869,9 +877,14 @@ namespace Opm
             const auto saved_operability = this->operability_status_;
             const Scalar node_thp = this->getTHPConstraint(summary_state);
             std::optional<Scalar> flowing;
-            if (!estimateOperableBhp(simulator, simulator.timeStepSize(), groupStateHelper_copy,
-                                     summary_state, well_state_copy).has_value()) {
+            if (!onAll(estimateOperableBhp(simulator, simulator.timeStepSize(), groupStateHelper_copy,
+                                           summary_state, well_state_copy).has_value())) {
                 flowing = flowingNetworkThp(simulator, groupStateHelper_copy, summary_state, well_state_copy);
+            }
+            if (onAll(flowing.has_value())) {
+                flowing = well_comm.size() < 2 ? *flowing : well_comm.min(*flowing);
+            } else {
+                flowing.reset();
             }
             ws = saved_ws;
             this->wellStatus_ = saved_status;
@@ -900,13 +913,13 @@ namespace Opm
             const auto saved_operability = this->operability_status_;
             const auto bhp = estimateOperableBhp(simulator, simulator.timeStepSize(),
                                                  groupStateHelper_copy, summary_state, well_state_copy);
-            if (!bhp.has_value()) {
+            if (!onAll(bhp.has_value())) {
                 notReopened("it has no stable operating point at its network node pressure (pre-check)");
                 return;
             }
             if (this->param_.network_backpressure_operability_
-                && !this->operableAgainstNetwork(simulator, groupStateHelper_copy, summary_state,
-                                                 well_state_copy)) {
+                && !onAll(this->operableAgainstNetwork(simulator, groupStateHelper_copy, summary_state,
+                                                       well_state_copy))) {
                 notReopened("it is not operable against its own back-pressure on the network (pre-check)");
                 return;
             }
@@ -923,7 +936,7 @@ namespace Opm
         // untill the number of closed completions do not increase anymore.
         while (testWell) {
             const std::size_t original_number_closed_completions = welltest_state_temp.num_closed_completions();
-            bool converged = solveWellForTesting(simulator, groupStateHelper_copy, well_state_copy);
+            bool converged = onAll(solveWellForTesting(simulator, groupStateHelper_copy, well_state_copy));
             if (!converged) {
                 notReopened("the well equations could not be solved");
                 return;
@@ -931,15 +944,21 @@ namespace Opm
 
 
             updateWellOperability(simulator, well_state_copy, groupStateHelper_copy);
-            if ( !this->isOperableAndSolvable() ) {
+            if (!onAll(this->isOperableAndSolvable())) {
                 notReopened("the well is not operable");
                 return;
             }
             std::vector<Scalar> potentials;
+            std::string potentials_failure;
             try {
                 computeWellPotentials(simulator, well_state_copy, groupStateHelper_copy, potentials);
             } catch (const std::exception& e) {
-                notReopened(fmt::format("computing the well potentials failed: {}", e.what()));
+                potentials_failure = e.what();
+            }
+            if (!onAll(potentials_failure.empty())) {
+                notReopened(fmt::format("computing the well potentials failed: {}",
+                                        potentials_failure.empty() ? "on another of its ranks"
+                                                                   : potentials_failure));
                 return;
             }
             const int np = well_state_copy.numPhases();
@@ -963,14 +982,14 @@ namespace Opm
             // Also check if number of completions has increased. If the number of closed completions do not increased
             // we stop the testing.
             // TODO: it can be tricky here, if the well is shut/closed due to other reasons
-            if ( welltest_state_temp.num_closed_wells() > 0 ||
-                (original_number_closed_completions == welltest_state_temp.num_closed_completions()) ) {
+            if (onAny(welltest_state_temp.num_closed_wells() > 0 ||
+                      (original_number_closed_completions == welltest_state_temp.num_closed_completions()))) {
                     testWell = false; // this terminates the while loop
             }
         }
 
         // update wellTestState if the well test succeeds
-        if (!welltest_state_temp.well_is_closed(this->name())) {
+        if (onAll(!welltest_state_temp.well_is_closed(this->name()))) {
             well_test_state.open_well(this->name());
 
             const std::string& sep = economicLimitMessageSeparator();
