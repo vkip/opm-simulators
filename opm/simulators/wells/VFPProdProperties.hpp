@@ -148,6 +148,9 @@ public:
     Scalar minimumBHP(const int table_id, const Scalar thp,
                       const Scalar wfr, const Scalar gfr, const Scalar alq) const;
 
+    /// Whether bhp() keeps a negative d(bhp)/d(flow) instead of clipping it at zero.
+    static void setUnclippedFloDerivative(const bool on) { unclipped_flo_derivative_ = on; }
+
 protected:
     // calculate a group bhp values with a group of flo rate values
     std::vector<Scalar> bhpwithflo(const std::vector<Scalar>& flos,
@@ -160,6 +163,8 @@ protected:
 
     // Map which connects the table number with the table itself
     std::map<int, std::reference_wrapper<const VFPProdTable>> m_tables;
+
+    inline static bool unclipped_flo_derivative_ = false;
 };
 
 } // namespace Opm

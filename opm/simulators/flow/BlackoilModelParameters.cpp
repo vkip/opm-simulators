@@ -128,6 +128,12 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_newton_late_group_switch_tolerance_ =
         Parameters::Get<Parameters::NetworkNewtonLateGroupSwitchTolerance<Scalar>>();
     network_newton_active_set_actual_rates_ = Parameters::Get<Parameters::NetworkNewtonActiveSetActualRates>();
+    network_newton_fixed_controls_ = Parameters::Get<Parameters::NetworkNewtonFixedControls>();
+    network_newton_ipr_tolerance_ = Parameters::Get<Parameters::NetworkNewtonIprTolerance<Scalar>>();
+    network_newton_reopen_candidates_ = Parameters::Get<Parameters::NetworkNewtonReopenCandidates>();
+    network_newton_check_ = Parameters::Get<Parameters::NetworkNewtonCheck>();
+    vfp_unclipped_flo_derivative_ = Parameters::Get<Parameters::VfpUnclippedFloDerivative>();
+    reopen_ignore_thp_at_fixed_control_ = Parameters::Get<Parameters::ReopenIgnoreThpAtFixedControl>();
     network_newton_max_iterations_ = Parameters::Get<Parameters::NetworkNewtonMaxIterations>();
     network_newton_damped_step_ = Parameters::Get<Parameters::NetworkNewtonDampedStep>();
     network_newton_bhp_resolve_ = Parameters::Get<Parameters::NetworkNewtonBhpResolve>();
@@ -362,6 +368,30 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("With --network-newton-group-active-set: in the last network balance of the NUPCOL "
          "window, the group active set counts each well it leaves free at no less than the rate "
          "the well produces now, rather than only at the rate the network solution gives it");
+    Parameters::Register<Parameters::NetworkNewtonFixedControls>
+        ("--network-solver=newton: keep each well's control through a network solve, decided "
+         "from where the solve starts, so that the Newton iterates on a smooth system; at its "
+         "solution decide again and solve again until the decision holds (at most 6 solves), "
+         "else solve as without the option");
+    Parameters::Register<Parameters::NetworkNewtonIprTolerance<Scalar>>
+        ("With --network-newton-skip-confirmation: relative tolerance on the inflow lines the "
+         "production network solve used, measured at the operating points the wells reach in "
+         "their own solves; above it the network is solved again with fresh inflows instead of "
+         "leaving the difference to the next Newton iteration. Negative: off");
+    Parameters::Register<Parameters::NetworkNewtonReopenCandidates>
+        ("--network-solver=newton: offer each producer stopped during the time step to the "
+         "production network solve with a trial inflow from a solve at its lowest bhp, and "
+         "reopen those that flow on their tubing in the solution");
+    Parameters::Register<Parameters::NetworkNewtonCheck>
+        ("--network-solver=newton: log, after each production network solve and after the "
+         "wells' re-solves, how the rates sit against the group active set's decisions "
+         "(diagnostic only)");
+    Parameters::Register<Parameters::VfpUnclippedFloDerivative>
+        ("Use the unclipped flow derivative of production VFP tables in the well equations "
+         "(a negative d(bhp)/d(flow) is otherwise set to zero)");
+    Parameters::Register<Parameters::ReopenIgnoreThpAtFixedControl>
+        ("In a well solve at a fixed BHP, reopen a stopped well whenever it flows at that "
+         "BHP, without requiring its BHP to exceed the minimum BHP at its THP limit");
     Parameters::Register<Parameters::NetworkNewtonMaxIterations>
         ("Maximum Newton iterations in one simultaneous network solve; a solve that has not "
          "converged by then is handed back to the relaxed update for that sub-iteration "
