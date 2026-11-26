@@ -228,6 +228,10 @@ update(const bool mandatory_network_balance,
         this->useNewtonGroupActiveSet(solver_mode == "newton"
                                       && well_model_.param().network_newton_group_active_set_);
         this->useActiveSetActualRates(well_model_.param().network_newton_active_set_actual_rates_);
+        this->useNewtonFixedControls(well_model_.param().network_newton_fixed_controls_);
+        this->useNewtonReopenCandidates(solver_mode == "newton"
+                                        && well_model_.param().network_newton_reopen_candidates_);
+        this->useNewtonCheck(well_model_.param().network_newton_check_);
         this->setGroupSwitchTolerance(well_model_.param().group_switch_tolerance_);
         this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
         this->useBalancerBackpressure(well_model_.param().network_group_tree_balancer_
@@ -243,11 +247,22 @@ update(const bool mandatory_network_balance,
             // injectors, and for producers only on some paths. Refresh it here
             // for all of them, or a network solve arrives with a well it cannot
             // linearise and hands the whole network back to the relaxed update.
+            const auto& prod_network = well_model_.schedule()[episodeIdx].network();
             for (const auto& well : well_model_) {
                 if (well->wellEcl().predictionMode()) {
                     well->updateIPRImplicit(well_model_.simulator(),
                                             well_model_.groupStateHelper(),
                                             well_model_.wellState());
+                    if (this->newton_reopen_candidates_ && well->isProducer() && well->wellIsStopped()
+                        && !well->networkTrialTried() && !well->networkReopened()
+                        && well->wellEcl().vfp_table_number() > 0
+                        && well->wellHasTHPConstraints(well_model_.summaryState())
+                        && prod_network.active() && prod_network.has_node(well->wellEcl().groupName())
+                        && well_model_.wellState().well(well->indexOfWell()).status == WellStatus::OPEN) {
+                        well->computeNetworkTrialIpr(well_model_.simulator(),
+                                                     well_model_.groupStateHelper(),
+                                                     well_model_.wellState());
+                    }
                     // The tubing table's datum is not the well's reference
                     // depth; the well's thp evaluation corrects for it and
                     // the network system has to apply the same.
@@ -285,6 +300,36 @@ update(const bool mandatory_network_balance,
                                       use_secant,
                                       secant_production);
             network_imbalance = comm.max(local_network_imbalance);
+            // Candidates the solve lets flow are opened at its operating point;
+            // their own solve below decides whether they stay open.
+            const auto reopens = this->takeNetworkReopens();
+            for (const auto& [name, point] : reopens) {
+                for (const auto& well : well_model_) {
+                    if (well->name() != name || !well->wellIsStopped()) {
+                        continue;
+                    }
+                    well->openWell();
+                    well->setNetworkReopened();
+                    auto& ws = well_model_.wellState().well(well->indexOfWell());
+                    const auto& pu = well_model_.phaseUsage();
+                    const std::array<int, 3> canonical{IndexTraits::waterPhaseIdx, IndexTraits::oilPhaseIdx,
+                                                       IndexTraits::gasPhaseIdx};
+                    for (int ph = 0; ph < 3; ++ph) {
+                        if (pu.phaseIsActive(canonical[ph])) {
+                            ws.surface_rates[pu.canonicalToActivePhaseIdx(canonical[ph])] = -point.q[ph];
+                        }
+                    }
+                    ws.bhp = point.bhp;
+                    ws.thp = point.thp;
+                    ws.production_cmode = Well::ProducerCMode::THP;
+                    well->updatePrimaryVariables(well_model_.groupStateHelper());
+                }
+                if (comm.rank() == 0) {
+                    OpmLog::debug(fmt::format("Network: reopening {} at bhp {:.2f} bar, thp {:.2f} bar, "
+                                              "where the production solve has it flowing",
+                                              name, point.bhp / unit::barsa, point.thp / unit::barsa));
+                }
+            }
             if (this->newton_relaxed_retry_ && comm.max(this->newton_retry_requested_ ? 1 : 0) > 0) {
                 // The step will be redone; balancing it further is wasted.
                 break;
@@ -294,7 +339,7 @@ update(const bool mandatory_network_balance,
             const Scalar tolerance =
                 relax_network_tolerance ? relaxation_factor * balance.pressure_tolerance()
                                         : balance.pressure_tolerance();
-            more_network_sub_update = this->active() && network_imbalance > tolerance;
+            more_network_sub_update = this->active() && (network_imbalance > tolerance || !reopens.empty());
 #ifdef RESERVOIR_COUPLING_ENABLED
             if (well_model_.isReservoirCouplingMaster()) {
                 // Tight reservoir-coupling: exchange node pressures and slave rates with the
@@ -389,6 +434,28 @@ update(const bool mandatory_network_balance,
             }
             well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
             if (skip_confirmation && this->lastUpdateSolvedByNewton()) {
+                // The inflow lines the solve used, at the bhp the wells reached in
+                // their own solves: off by more than the tolerance, solve again
+                // with fresh ones rather than leave it to the next Newton iteration.
+                const Scalar ipr_tolerance = well_model_.param().network_newton_ipr_tolerance_;
+                if (ipr_tolerance > Scalar{0} && i + 1 < max_number_of_sub_iterations) {
+                    const Scalar mismatch = comm.max(this->productionIprMismatch());
+                    if (mismatch > ipr_tolerance) {
+                        if (comm.rank() == 0) {
+                            OpmLog::debug(fmt::format("Network: inflow lines off by {:.3g} at the re-solved "
+                                                      "wells (tolerance {:.3g}); solving the network again",
+                                                      mismatch, ipr_tolerance));
+                        }
+                        for (const auto& well : well_model_) {
+                            if (well->isProducer() && well->wellEcl().predictionMode()) {
+                                well->updateIPRImplicit(well_model_.simulator(),
+                                                        well_model_.groupStateHelper(),
+                                                        well_model_.wellState());
+                            }
+                        }
+                        continue;
+                    }
+                }
                 // The wells now sit at a converged simultaneous solution; what
                 // the re-solves left over is taken up by the next Newton
                 // iteration instead of another sub-iteration here.
@@ -398,10 +465,18 @@ update(const bool mandatory_network_balance,
             }
         }
         more_network_update = more_network_sub_update || well_group_thp_updated;
+        if (solver_mode == "newton" && this->newton_check_) {
+            this->logActiveSetStateCheck(episodeIdx);
+        }
         if (solver_mode == "newton" && comm.rank() == 0) {
             const auto [solves, failed, seconds] = this->newtonSolveStats();
             OpmLog::debug(fmt::format("Network: {} simultaneous production solves so far, "
                                       "{} not converged, {:.2f} s", solves, failed, seconds));
+            if (this->newton_fixed_controls_) {
+                const auto [fixed, rounds, fallbacks] = this->newtonFixedStats();
+                OpmLog::debug(fmt::format("Network: {} fixed-control solves so far, {} re-decided, "
+                                          "{} solved with switching instead", fixed, rounds, fallbacks));
+            }
         }
         if (balance_group_tree && comm.rank() == 0) {
             const auto [balances, seconds] = well_model_.groupTreeBalanceStats();

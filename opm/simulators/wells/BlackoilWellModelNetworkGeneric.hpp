@@ -312,6 +312,31 @@ public:
     void useNewtonGroupActiveSet(const bool on) { newton_group_active_set_ = on; }
     /// See --network-newton-active-set-actual-rates.
     void useActiveSetActualRates(const bool on) { as_actual_rates_ = on; }
+    /// See --network-newton-fixed-controls, --network-newton-reopen-candidates
+    /// and --network-newton-check.
+    void useNewtonFixedControls(const bool on) { newton_fixed_controls_ = on; }
+    void useNewtonReopenCandidates(const bool on) { newton_reopen_candidates_ = on; }
+    void useNewtonCheck(const bool on) { newton_check_ = on; }
+    /// Fixed-control solves: solves, extra decisions, fallbacks to switching.
+    std::tuple<long, long, long> newtonFixedStats() const
+    { return {newton_fixed_solves_, newton_fixed_rounds_, newton_fixed_fallbacks_}; }
+
+    /// A stopped producer the last production solve lets flow on its tubing:
+    /// its water, oil and gas rates (production positive), bhp and thp.
+    struct ReopenPoint { std::array<Scalar, 3> q{}; Scalar bhp = 0.0; Scalar thp = 0.0; };
+    /// The reopen candidates (--network-newton-reopen-candidates) the solves of
+    /// the current pressure update let flow; the same on every rank.
+    std::map<std::string, ReopenPoint> takeNetworkReopens() const
+    { return std::exchange(network_reopens_, {}); }
+
+    /// Largest relative difference, over this rank's producers in the last
+    /// production solves, between the rates the solve's inflow lines give at
+    /// the wells' current bhp and their current rates.
+    Scalar productionIprMismatch() const;
+
+    /// --network-newton-check: the production groups of the last active set,
+    /// their rates from the well state against their targets. Collective.
+    void logActiveSetStateCheck(int reportStepIdx) const;
     void setGroupSwitchTolerance(const Scalar tol) { group_switch_tolerance_ = tol; }
     /// The set from the current pressure update; nullopt if none was decided in it.
     const GroupActiveSet* currentGroupActiveSet() const
@@ -503,6 +528,13 @@ protected:
     bool newton_line_search_ = false;
     bool newton_group_active_set_ = false;
     bool as_actual_rates_ = false;
+    bool newton_fixed_controls_ = false;
+    bool newton_reopen_candidates_ = false;
+    bool newton_check_ = false;
+    mutable long newton_fixed_solves_ = 0;
+    mutable long newton_fixed_rounds_ = 0;
+    mutable long newton_fixed_fallbacks_ = 0;
+    mutable std::map<std::string, ReopenPoint> network_reopens_;
     Scalar group_switch_tolerance_ = 0.0;
     mutable std::optional<GroupActiveSet> group_active_set_;
     /// --network-hold-dying-nodes: per production node, the pressure to hold
@@ -543,6 +575,8 @@ protected:
         std::map<std::string, Scalar> secant;
         /// --network-newton-group-active-set: what this solve decided.
         std::optional<GroupActiveSet> active_set;
+        /// --network-newton-reopen-candidates: the candidates it lets flow.
+        std::map<std::string, ReopenPoint> reopens;
     };
     mutable std::map<std::string, SolvedTree> last_production_solve_;
     /// The change of \p leaf's pressure when \p delta (network-weighted, by
