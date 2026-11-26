@@ -311,6 +311,9 @@ update(const bool mandatory_network_balance,
             // injectors must see this sub-iteration's production, not the previous
             // one's. The intermediate group update is skipped when no injection
             // network is active, which keeps production-only runs unchanged.
+            // A rank leaving this loop at a failing well would meet the next distributed
+            // well's collectives, and the global ones below, alone: finish, then fail together.
+            std::string failed_wells;
             const auto resolve = [&](const bool injectors)
             {
                 for (const auto& well : well_model_) {
@@ -322,7 +325,7 @@ update(const bool mandatory_network_balance,
                         continue;
                     }
                     const auto it = this->nodePressures(*domain).find(well->wellEcl().groupName());
-                    if (it != this->nodePressures(*domain).end()) {
+                    if (it != this->nodePressures(*domain).end()) try {
                         // A THP producer the network solution has on its tubing is
                         // solved at the solution's BHP: its THP control would
                         // land there too (the system and the well model agree),
@@ -367,6 +370,8 @@ update(const bool mandatory_network_balance,
                                 }
                             }
                         }
+                    } catch (const std::exception& e) {
+                        failed_wells += fmt::format(" {} ({})", well->name(), e.what());
                     }
                 }
             };
@@ -375,6 +380,12 @@ update(const bool mandatory_network_balance,
                 well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
             }
             resolve(/*injectors=*/true);
+            if (comm.max(failed_wells.empty() ? 0 : 1) > 0) {
+                const std::string msg = failed_wells.empty()
+                    ? std::string{"A well solve in the network update failed on another rank"}
+                    : "Well solves in the network update failed:" + failed_wells;
+                OPM_THROW_NOLOG(NumericalProblem, msg);
+            }
             well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
             if (skip_confirmation && this->lastUpdateSolvedByNewton()) {
                 // The wells now sit at a converged simultaneous solution; what
