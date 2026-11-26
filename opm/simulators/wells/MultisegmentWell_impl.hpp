@@ -1979,6 +1979,10 @@ namespace Opm
         const unsigned watCompIdx = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx) ?
             FluidSystem::canonicalToActiveCompIdx(FluidSystem::waterCompIdx) : 0;
 
+        // A perforation's failure is its rank's alone; the well's ranks fail together
+        // before the collectives below.
+        std::optional<std::string> perf_failure;
+        try {
         for (int seg = 0; seg < nseg; ++seg) {
             // calculating the perforation rate for each perforation that belongs to this segment
             const EvalWell seg_pressure = this->primary_variables_.getSegmentPressure(seg);
@@ -2041,6 +2045,10 @@ namespace Opm
                 }
             }
         }
+        } catch (const NumericalProblem& e) {
+            perf_failure = e.what();
+        }
+        this->throwPerforationFailureOnAllRanks(perf_failure);
         if (this->parallel_well_info_.communication().size() > 1) {
             // accumulate resWell_ and duneD_ in parallel to get effects of all perforations (might be distributed),
             // together with the energy rate in thermal runs

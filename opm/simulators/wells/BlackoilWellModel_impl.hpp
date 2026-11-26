@@ -66,6 +66,7 @@
 #include <cstddef>
 #include <iomanip>
 #include <optional>
+#include <exception>
 #include <unordered_map>
 #include <utility>
 
@@ -1694,9 +1695,20 @@ namespace Opm {
         // on one of them (WetGasPvt::saturationPressure might throw if not converged)
         OPM_BEGIN_PARALLEL_TRY_CATCH();
 
+        // Each rank goes through all its wells, so the distributed ones stay in step.
+        std::exception_ptr failure;
         for (auto& well: well_container_) {
-            well->assembleWellEqWithoutIteration(simulator_, this->groupStateHelper(), dt, this->wellState(),
-                                                 /*solving_with_zero_rate=*/false);
+            try {
+                well->assembleWellEqWithoutIteration(simulator_, this->groupStateHelper(), dt, this->wellState(),
+                                                     /*solving_with_zero_rate=*/false);
+            } catch (...) {
+                if (!failure) {
+                    failure = std::current_exception();
+                }
+            }
+        }
+        if (failure) {
+            std::rethrow_exception(failure);
         }
         OPM_END_PARALLEL_TRY_CATCH_LOG(deferred_logger, "BlackoilWellModel::assembleWellEqWithoutIteration failed: ",
                                        this->terminal_output_, grid().comm());
@@ -1960,7 +1972,9 @@ namespace Opm {
             const int episodeIdx = simulator_.episodeIndex();
             if (report.converged() && param_.network_newton_late_group_switch_
                 && param_.network_newton_group_active_set_ && this->schedule()[episodeIdx].network().active()) {
-                auto groups = this->overTargetGroups_(episodeIdx, this->late_pending_over_);
+                const Scalar tol = param_.network_newton_late_group_switch_tolerance_ >= 0.0
+                    ? param_.network_newton_late_group_switch_tolerance_ : param_.group_switch_tolerance_;
+                auto groups = this->overTargetGroups_(episodeIdx, this->late_pending_over_, tol);
                 std::erase_if(groups, [&](const std::string& g) {
                     return !this->late_switched_groups_.empty() && this->underLateSwitchedGroup_(g, episodeIdx);
                 });
@@ -2286,7 +2300,7 @@ namespace Opm {
     template<typename TypeTag>
     std::vector<std::string>
     BlackoilWellModel<TypeTag>::
-    overTargetGroups_(const int reportStepIdx, std::string& over) const
+    overTargetGroups_(const int reportStepIdx, std::string& over, const Scalar tolerance) const
     {
         using CM = Group::ProductionCMode;
         const auto& pu = this->phaseUsage();
@@ -2324,7 +2338,7 @@ namespace Opm {
         std::vector<std::string> over_groups;
         for (std::size_t i = 0; i < limits.size(); ++i) {
             const auto& [name, mode, target] = limits[i];
-            if (rates[i] > target * (1.0 + param_.group_switch_tolerance_)) {
+            if (rates[i] > target * (1.0 + tolerance)) {
                 over += fmt::format(" {} {} {:.6g}/{:.6g}", name, Group::ProductionCMode2String(mode),
                                     rates[i] * 86400, target * 86400);
                 if (over_groups.empty() || over_groups.back() != name) {
@@ -2378,7 +2392,7 @@ namespace Opm {
             return LateGroupAction::None;
         }
         std::string over;
-        if (this->overTargetGroups_(reportStepIdx, over).empty()) {
+        if (this->overTargetGroups_(reportStepIdx, over, param_.group_switch_tolerance_).empty()) {
             return LateGroupAction::None;
         }
         ++count;

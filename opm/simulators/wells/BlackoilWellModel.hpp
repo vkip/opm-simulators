@@ -310,9 +310,10 @@ template<class Scalar> class WellContributions;
             enum class LateGroupAction { None, Balance, Handed };
             LateGroupAction lateGroupCheck_(int reportStepIdx, DeferredLogger& deferred_logger);
 
-            /// Production groups whose rate exceeds a rate target by more than the
-            /// group switch tolerance; \p over describes them. Collective.
-            std::vector<std::string> overTargetGroups_(int reportStepIdx, std::string& over) const;
+            /// Production groups whose rate exceeds a rate target by more than
+            /// \p tolerance; \p over describes them. Collective.
+            std::vector<std::string> overTargetGroups_(int reportStepIdx, std::string& over,
+                                                       Scalar tolerance) const;
 
             /// Whether \p group or a group above it is in late_switched_groups_.
             bool underLateSwitchedGroup_(std::string group, int reportStepIdx) const;
