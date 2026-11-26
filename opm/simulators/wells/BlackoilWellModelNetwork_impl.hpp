@@ -229,6 +229,7 @@ update(const bool mandatory_network_balance,
                                       && well_model_.param().network_newton_group_active_set_);
         this->useActiveSetActualRates(well_model_.param().network_newton_active_set_actual_rates_);
         this->useNewtonFixedControls(well_model_.param().network_newton_fixed_controls_);
+        this->useNewtonExactTargets(well_model_.param().network_newton_exact_group_targets_);
         this->useNewtonReopenCandidates(solver_mode == "newton"
                                         && well_model_.param().network_newton_reopen_candidates_);
         this->useNewtonCheck(well_model_.param().network_newton_check_);

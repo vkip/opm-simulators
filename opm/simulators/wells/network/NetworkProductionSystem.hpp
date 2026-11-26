@@ -87,6 +87,16 @@ public:
         /// Weights of water, oil and gas in the mode rate: GRAT (0,0,1), LRAT (1,1,0), ...
         std::array<Scalar, NP> mode{};
         Scalar target = 0.0;
+        /// An exact group row (--network-newton-exact-group-targets): the
+        /// group's rate is its members' mode rates times their efficiency into
+        /// the group plus a fixed part, whatever control each member ends on;
+        /// it equals the target, or with a parent row, guide times the
+        /// parent's multiplier. The target then only scales the row.
+        bool exact = false;
+        std::vector<std::pair<int, Scalar>> members;
+        Scalar fixed = 0.0;
+        int parent = -1;
+        Scalar guide = 0.0;
     };
 
     struct Well
@@ -368,6 +378,14 @@ public:
         return out;
     }
     int addPool(Pool p) { pools_.push_back(std::move(p)); return numPools() - 1; }
+    void clearPools()
+    {
+        pools_.clear();
+        for (auto& w : wells_) {
+            w.pool = -1;
+            w.pool_guide = 0.0;
+        }
+    }
     void setPoolTarget(const int k, const Scalar target) { pools_[k].target = target; }
     int numPools() const { return static_cast<int>(pools_.size()); }
     const std::vector<Pool>& pools() const { return pools_; }
@@ -478,6 +496,10 @@ public:
     {
         for (int w = 0; w < numWells(); ++w) {
             if (wells_[w].pool == k && controls_[w] == Control::Pool) { return true; }
+        }
+        // An exact row's multiplier also sets the share of the rows following it.
+        for (int j = 0; j < numPools(); ++j) {
+            if (pools_[j].exact && pools_[j].parent == k && anyOnPool(j)) { return true; }
         }
         return false;
     }
@@ -816,6 +838,18 @@ public:
                 r[poolIdx(k)] = x[poolIdx(k)] - Scalar{1};
                 continue;
             }
+            if (pools_[k].exact) {
+                Scalar total = pools_[k].fixed;
+                for (const auto& [w, eff] : pools_[k].members) {
+                    std::array<Scalar, NP> q{};
+                    for (int ph = 0; ph < NP; ++ph) { q[ph] = x[qwIdx(w, ph)]; }
+                    total += eff * modeRate(k, q);
+                }
+                const int parent = pools_[k].parent;
+                const Scalar rhs = parent < 0 ? pools_[k].target : pools_[k].guide * x[poolIdx(parent)];
+                r[poolIdx(k)] = (total - rhs) / pool_scale_[k];
+                continue;
+            }
             Scalar total = 0.0;
             for (int w = 0; w < wells; ++w) {
                 if (wells_[w].pool != k) { continue; }
@@ -923,6 +957,15 @@ public:
         // each well's inflow line, and handed back in its control phase.
         std::vector<Scalar> pool_share(n, unbounded);
         for (int k = 0; k < numPools(); ++k) {
+            if (pools_[k].exact) {
+                // The shares were decided outside the solve; this is the one at multiplier one.
+                for (int w = 0; w < n; ++w) {
+                    if (wells_[w].pool == k && !wells_[w].pinned && !wells_[w].shut) {
+                        pool_share[w] = modeToCp(wells_[w], wells_[w].pool_guide);
+                    }
+                }
+                continue;
+            }
             std::vector<Scalar> g(n, Scalar{0}), own_mode(n, unbounded);
             std::vector<char> in(n, 0);
             for (int w = 0; w < n; ++w) {
@@ -1609,6 +1652,17 @@ public:
                 J(poolIdx(k), poolIdx(k)) += Scalar{1};
                 continue;
             }
+            if (pools_[k].exact) {
+                for (const auto& [w, eff] : pools_[k].members) {
+                    for (int ph = 0; ph < NP; ++ph) {
+                        add(poolIdx(k), qwIdx(w, ph), eff * pools_[k].mode[ph], pool_scale_[k]);
+                    }
+                }
+                if (pools_[k].parent >= 0) {
+                    add(poolIdx(k), poolIdx(pools_[k].parent), -pools_[k].guide, pool_scale_[k]);
+                }
+                continue;
+            }
             for (int w = 0; w < wells; ++w) {
                 if (wells_[w].pool != k) { continue; }
                 for (int ph = 0; ph < NP; ++ph) {
@@ -1735,7 +1789,12 @@ void write(const ProductionSystem<Scalar>& system, const std::vector<Scalar>& gu
     }
     for (const auto& p : system.pools()) {
         os << "pool " << p.name << ' ' << p.mode[0] << ' ' << p.mode[1] << ' ' << p.mode[2] << ' '
-           << p.target << '\n';
+           << p.target << ' ' << p.exact << ' ' << p.fixed << ' ' << p.parent << ' ' << p.guide << ' '
+           << p.members.size();
+        for (const auto& [w, eff] : p.members) {
+            os << ' ' << w << ' ' << eff;
+        }
+        os << '\n';
     }
     os << "guess";
     for (const auto p : guess) { os << ' ' << p; }
@@ -1782,6 +1841,17 @@ readProduction(std::istream& is, const VFPProdProperties<Scalar>& props, const U
         } else if (tag == "pool") {
             typename ProductionSystem<Scalar>::Pool p;
             in >> p.name >> p.mode[0] >> p.mode[1] >> p.mode[2] >> p.target;
+            if (int exact = 0; in >> exact) {   // older dumps: no exact rows
+                std::size_t n = 0;
+                p.exact = exact != 0;
+                in >> p.fixed >> p.parent >> p.guide >> n;
+                for (std::size_t i = 0; i < n; ++i) {
+                    int w = 0;
+                    Scalar eff = 0.0;
+                    in >> w >> eff;
+                    p.members.emplace_back(w, eff);
+                }
+            }
             system.addPool(std::move(p));
         } else if (tag == "guess") { Scalar v; while (in >> v) { guess.push_back(v); } }
     }
