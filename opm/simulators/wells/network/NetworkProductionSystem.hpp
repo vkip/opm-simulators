@@ -140,6 +140,9 @@ public:
         /// share at a multiplier of one: its group target, in the pool's mode.
         int pool = -1;
         Scalar pool_guide = 0.0;
+        /// A stopped well offered for reopening on a trial inflow: shut unless
+        /// its tubing lifts at its node pressure.
+        bool candidate = false;
     };
 
     ProductionSystem(const VFPProdProperties<Scalar>& props, const UnitSystem& units)
@@ -442,6 +445,7 @@ public:
         cmpl_dead_.assign(wells_.size(), 0);
         cmpl_alive_p_.assign(wells_.size(), std::numeric_limits<Scalar>::max());
         cmpl_decided_ = false;
+        controls_fixed_now_ = false;
         marginal_.clear();
         cliff_.clear();
         controls_.assign(wells_.size(), Control::Thp);
@@ -834,6 +838,9 @@ public:
     /// and the multiplier is defined by the very active set being chosen here.
     bool updateControls(const State& x) override
     {
+        if (fixed_controls_ && controls_fixed_now_) {
+            return false;
+        }
         const int n = numWells();
         constexpr Scalar unbounded = std::numeric_limits<Scalar>::max();
 
@@ -876,6 +883,7 @@ public:
         }
 
         std::vector<Scalar> own(n), thp(n, unbounded);
+        std::vector<char> no_lift(n, 0);
         for (int w = 0; w < n; ++w) {
             const auto& well = wells_[w];
             const Scalar p_node = (well.node == 0) ? terminal_pressure_
@@ -894,6 +902,8 @@ public:
                 const Scalar found = cachedThpPotential(well, p_node);
                 if (found > Scalar{0}) {
                     thp[w] = found;
+                } else {
+                    no_lift[w] = 1;
                 }
             }
             own[w] = std::min(thp[w], ipr(well, well.cp, well.bhp_limit));
@@ -935,6 +945,11 @@ public:
             if (well.pinned) {
                 changed |= (controls_[w] != Control::OilRate);
                 controls_[w] = Control::OilRate;
+                continue;
+            }
+            if (well.candidate && (no_lift[w] || !hasTubing(well))) {
+                changed |= (controls_[w] != Control::Shut);
+                controls_[w] = Control::Shut;
                 continue;
             }
             // A bhp limit at or above the shut-in pressure produces nothing;
@@ -1055,6 +1070,7 @@ public:
             controls_[w] = wanted;
         }
         cmpl_decided_ = true;
+        controls_fixed_now_ = fixed_controls_;
         return changed;
     }
 
@@ -1087,6 +1103,8 @@ public:
                 const Scalar found = thpPotential(well, p);
                 if (found > Scalar{0} && found < q_oil) {
                     q_oil = found;
+                } else if (well.candidate && !(found > Scalar{0})) {
+                    q_oil = 0.0;
                 }
             }
             q_oil = std::max(q_oil, Scalar{0});
@@ -1356,6 +1374,19 @@ public:
     /// stops such a well too.
     void setCliffShut(const bool on) { cliff_shut_ = on; }
 
+    /// Decide every well's control on the first iterate of a solve and keep it
+    /// for the rest of that solve (finish() starts a new decision).
+    void setFixedControls(const bool on) { fixed_controls_ = on; }
+
+    /// Whether the control rule, applied afresh at \p x, would move any well.
+    bool controlsWouldChange(const State& x) const
+    {
+        auto copy = *this;
+        copy.fixed_controls_ = false;
+        copy.controls_fixed_now_ = false;
+        return copy.updateControls(x);
+    }
+
     /// Whether the crossing thpPotential() finds at p is a jump rather than a root.
     bool thpCliff(const Well& well, const Scalar p) const
     {
@@ -1623,6 +1654,8 @@ private:
     bool cmpl_decided_ = false;
     Scalar marginal_shut_ = 0.0;
     bool cliff_shut_ = false;
+    bool fixed_controls_ = false;
+    bool controls_fixed_now_ = false;
     std::vector<char> cliff_;           // shut by setCliffShut() this solve; empty until decided
     std::vector<char> marginal_;        // shut by setMarginalShut() this solve; empty until decided
     /// Died during this solve -- the scan found no crossing at some iterate

@@ -765,8 +765,9 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     // group target: value, the group's control mode, 1 + the controlling
     // group's index in the schedule's group names (0 for none); its guide
     // rates for ORAT, WRAT, GRAT and LRAT targets and its efficiency in its
-    // groups' rates (--network-newton-group-active-set).
-    constexpr int kEntries = 24;
+    // groups' rates (--network-newton-group-active-set); a stopped well's trial
+    // inflow, a and b, by phase (--network-newton-reopen-candidates).
+    constexpr int kEntries = 31;
     std::vector<Scalar> shared(candidates.size() * kEntries, 0.0);
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const auto it = local.find(candidates[i].name);
@@ -864,6 +865,17 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             e[23] = static_cast<Scalar>(schedule.getWell(name, reportStepIdx).getEfficiencyFactor())
                 * ws.efficiency_scaling_factor;
         }
+        if (this->newton_reopen_candidates_ && it->second->wellIsStopped()
+            && !it->second->networkReopened() && it->second->networkTrialIpr().has_value()) {
+            const auto& [ta, tb] = *it->second->networkTrialIpr();
+            if (static_cast<int>(tb.size()) >= pu.numActivePhases()) {
+                e[24] = 1.0;
+                for (int ph = 0; ph < Sys::NP; ++ph) {
+                    e[25 + ph] = ta[pos[ph]];
+                    e[28 + ph] = -tb[pos[ph]];
+                }
+            }
+        }
     }
     well_model_.comm().sum(shared.data(), shared.size());
 
@@ -902,6 +914,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     std::map<long, int> pool_of;
     std::map<int, Scalar> pool_targets;
     int free_count = 0;
+    int num_candidates = 0;
     auto free_rate_limit = [&](const typename Sys::Well& w, const Candidate& c,
                                const Scalar* e) -> std::optional<FreeLimit> {
         const auto cmode = static_cast<Well::ProducerCMode>(e[14]);
@@ -960,6 +973,40 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         }
         const auto& candidate = candidates[i];
         typename Sys::Well w;
+        if (e[24] > Scalar{0}) {
+            // A stopped well offered for reopening on its trial inflow: shut in
+            // the solve unless its tubing lifts at the solved node pressure.
+            const Scalar b_max = -std::min({e[28], e[29], e[30]});
+            if (!(b_max > Scalar{0}) || candidate.vfp_table <= 0) {
+                continue;
+            }
+            w.name = candidate.name;
+            w.node = candidate.node;
+            w.vfp_table = candidate.vfp_table;
+            w.alq = e[11];
+            w.vfp_dp = e[12];
+            w.efficiency = candidate.efficiency * e[10];
+            w.node_adds_lift_gas = candidate.node_adds_lift_gas;
+            for (int ph = 0; ph < Sys::NP; ++ph) {
+                const bool negligible = !(-e[28 + ph] >= Scalar{1e-6} * b_max);
+                w.ipr_a[ph] = negligible ? Scalar{0} : e[25 + ph];
+                w.ipr_b[ph] = negligible ? Scalar{0} : e[28 + ph];
+            }
+            for (const int ph : {1, 2, 0}) {
+                if (w.ipr_b[ph] < Scalar{0}) {
+                    w.cp = ph;
+                    break;
+                }
+            }
+            w.bhp_limit = candidate.bhp_limit;
+            w.oil_rate_limit = candidate.rateLimit(w.cp);
+            w.guide = std::max(w.oil_rate_limit, Scalar{0});
+            w.q_start = 0.0;
+            w.candidate = true;
+            system.addWell(std::move(w));
+            ++num_candidates;
+            continue;
+        }
         if (e[1] <= Scalar{0}) {
             if (!shut_rows) {
                 // Frozen at its current rates for this solve, as the relaxed
@@ -1203,7 +1250,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 as_guide[w][m] = e[19 + m];
             }
             const auto& well = schedule.getWell(sw.name, reportStepIdx);
-            as_free[w] = !sw.pinned && !sw.shut && sw.ipr_b[sw.cp] < Scalar{0}
+            as_free[w] = !sw.pinned && !sw.shut && !sw.candidate && sw.ipr_b[sw.cp] < Scalar{0}
                 && well.isAvailableForGroupControl();
             as_groups[addGroup(well.groupName())].wells.push_back(w);
         }
@@ -1304,7 +1351,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                                      w.alq, w.lift_gas, w.dead_above,
                                      static_cast<Scalar>(w.pinned), static_cast<Scalar>(w.in_group),
                                      static_cast<Scalar>(w.cp), static_cast<Scalar>(w.pool),
-                                     w.pool_guide});
+                                     w.pool_guide, static_cast<Scalar>(w.candidate)});
     }
     for (const auto& pool : system.pools()) {
         inputs.push_back(pool.target);
@@ -1344,6 +1391,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             this->group_active_set_ = it->second.active_set;
             this->group_active_set_->update = this->pressure_update_;
         }
+        this->network_reopens_.insert(it->second.reopens.begin(), it->second.reopens.end());
         return it->second.pressures;
     }
 
@@ -1371,7 +1419,31 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 : NetworkSolve::solvePinningBlockers(system, from, this->solveParams(), NetworkSolve::FullStep{},
                                                      this->newton_pin_blockers_, pinned);
         };
-        auto r = solvePinning(start);
+        // --network-newton-fixed-controls: the Newton keeps the controls decided
+        // where it starts; the decision is revisited between solves. A decision
+        // that does not settle, or a solve that fails, goes back to switching.
+        auto solveDecided = [&](const std::vector<Scalar>& from) {
+            if (!this->newton_fixed_controls_) {
+                return solvePinning(from);
+            }
+            ++this->newton_fixed_solves_;
+            system.setFixedControls(true);
+            auto r = solvePinning(from);
+            for (int round = 1; round < 6 && r.converged && system.controlsWouldChange(r.state); ++round) {
+                ++this->newton_fixed_rounds_;
+                system.finish();
+                r = solvePinning(r.node_pressure);
+            }
+            const bool held = r.converged && !system.controlsWouldChange(r.state);
+            system.setFixedControls(false);
+            if (!held) {
+                ++this->newton_fixed_fallbacks_;
+                system.finish();
+                r = solvePinning(from);
+            }
+            return r;
+        };
+        auto r = solveDecided(start);
         // A node whose flow dies in the solution is held where the pressure
         // update would hold it, and the tree solved again.
         for (int round = 0; round < 3 && r.converged && this->hold_dying_nodes_; ++round) {
@@ -1416,7 +1488,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 }
             }
             system.finish();
-            r = solvePinning(from);
+            r = solveDecided(from);
         }
         if (!pinned.empty()) {
             std::string names;
@@ -1682,6 +1754,59 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             result = solveOnce(result.node_pressure);
             ++solves;
         }
+        if (this->newton_check_ && result.converged) {
+            // The solution against the decision it was solved for: groups on a
+            // target that the network does not hold there, groups over a limit
+            // they were not put on, held wells that cannot deliver their share.
+            constexpr Scalar tol = 0.02;
+            std::vector<std::array<Scalar, 4>> total(ng);
+            for (int k = ng - 1; k >= 0; --k) {
+                const auto& g = as_groups[k];
+                for (int m = 0; m < 4; ++m) {
+                    Scalar d = modeRate(g.other, m);
+                    for (const int w : g.wells) {
+                        d += as_eff[w] * modeRate(result.well_phase_rates[w], m);
+                    }
+                    for (const int c : g.children) {
+                        d += as_groups[c].gefac * total[c][m];
+                    }
+                    total[k][m] = d;
+                }
+            }
+            std::string issues;
+            int off = 0, over = 0, short_held = 0;
+            for (int k = 0; k < ng; ++k) {
+                for (const auto& [m, t] : as_groups[k].limits) {
+                    const Scalar v = total[k][m];
+                    if (cmode[k] == as_modes[m] && std::abs(v - t) > tol * t) {
+                        ++off;
+                        issues += fmt::format(" {} on {} at {:.6g}/{:.6g};", as_groups[k].name,
+                                              Group::ProductionCMode2String(as_modes[m]), v * unit::day, t * unit::day);
+                    } else if (cmode[k] != as_modes[m] && v > (Scalar{1} + tol) * t) {
+                        ++over;
+                        issues += fmt::format(" {} ({}) over {} at {:.6g}/{:.6g};", as_groups[k].name,
+                                              Group::ProductionCMode2String(cmode[k]),
+                                              Group::ProductionCMode2String(as_modes[m]), v * unit::day, t * unit::day);
+                    }
+                }
+            }
+            for (int w = 0; w < nw; ++w) {
+                const int m = held[w].first;
+                if (m < 0) {
+                    continue;
+                }
+                const Scalar can = modeRate(deliverable(w, result.node_pressure[system.wells()[w].node]), m);
+                if (can < (Scalar{1} - tol) * held[w].second) {
+                    ++short_held;
+                    issues += fmt::format(" {} held at {:.6g} delivers {:.6g};", system.wells()[w].name,
+                                          held[w].second * unit::day, can * unit::day);
+                }
+            }
+            OpmLog::debug(fmt::format("NetworkCheck under {} at report step {} (solution): {}", root.name(),
+                                      reportStepIdx, issues.empty() ? std::string("consistent")
+                                          : fmt::format("{} off target, {} over a limit, {} held short:{}",
+                                                        off, over, short_held, issues)));
+        }
         if (result.converged) {
             GroupActiveSet set;
             set.update = this->pressure_update_;
@@ -1859,10 +1984,32 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             predicted[system.wells()[w].name] = {result.well_phase_rates[w], result.well_bhp[w]};
         }
     }
+    std::map<std::string, ReopenPoint> reopens;
+    if (num_candidates > 0 && !result.well_phase_rates.empty()) {
+        std::string names, stay;
+        for (int w = 0; w < system.numWells(); ++w) {
+            const auto& well = system.wells()[w];
+            if (!well.candidate) {
+                continue;
+            }
+            const auto& q = result.well_phase_rates[w];
+            if (system.control(w) == Sys::Control::Shut || !(q[well.cp] > Scalar{1e-6})) {
+                stay += " " + well.name;
+                continue;
+            }
+            reopens[well.name] = ReopenPoint{q, result.well_bhp[w], result.node_pressure[well.node]};
+            names += fmt::format(" {} ({:.4g} m3/d at bhp {:.2f} bar)", well.name, q[well.cp] * unit::day,
+                                 result.well_bhp[w] / unit::barsa);
+        }
+        OpmLog::debug(fmt::format("Network: reopen candidates under {} at report step {}: flowing{};"
+                                  " staying stopped{}", root.name(), reportStepIdx,
+                                  names.empty() ? " none" : names, stay.empty() ? " none" : stay));
+        this->network_reopens_.insert(reopens.begin(), reopens.end());
+    }
     last_production_solve_[root.name()] = SolvedTree{
         std::move(inputs), pressures, order,
         std::make_shared<const NetworkSolve::ProductionSystem<Scalar>>(system), std::move(predicted),
-        bounded, result.state, this->pressure_update_, {}, {}, decided};
+        bounded, result.state, this->pressure_update_, {}, {}, decided, std::move(reopens)};
     if (decided.has_value()) {
         if (this->group_active_set_.has_value() && this->group_active_set_->update == this->pressure_update_) {
             // Another tree of the same network decided first; the groups above both are
@@ -1876,6 +2023,173 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         }
     }
     return pressures;
+}
+
+template<typename Scalar, typename IndexTraits>
+Scalar
+BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+productionIprMismatch() const
+{
+    using Sys = NetworkSolve::ProductionSystem<Scalar>;
+    const auto& pu = well_model_.phaseUsage();
+    const std::array<int, Sys::NP> pos{
+        pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx),
+        pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx),
+        pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx)};
+    if (std::any_of(pos.begin(), pos.end(), [](const int p) { return p < 0; })) {
+        return 0.0;
+    }
+    std::map<std::string, const WellInterfaceGeneric<Scalar, IndexTraits>*> local;
+    for (const auto& well : well_model_.genericWells()) {
+        if (well->parallelWellInfo().isOwner() && !well->wellIsStopped()) {
+            local.emplace(well->name(), well);
+        }
+    }
+    // Below this (about 0.01 m3/day) a rate says nothing.
+    constexpr Scalar floor = 1.0e-7;
+    Scalar worst = 0.0;
+    for (const auto& [root, tree] : last_production_solve_) {
+        if (tree.update != this->pressure_update_ || !tree.system) {
+            continue;
+        }
+        for (const auto& w : tree.system->wells()) {
+            const auto it = local.find(w.name);
+            if (it == local.end() || w.pinned || w.shut) {
+                continue;
+            }
+            const auto& ws = well_model_.wellState()[it->second->indexOfWell()];
+            if (ws.status != WellStatus::OPEN) {
+                continue;
+            }
+            std::array<Scalar, Sys::NP> predicted{}, actual{};
+            Scalar largest = 0.0;
+            for (int ph = 0; ph < Sys::NP; ++ph) {
+                predicted[ph] = std::max(Sys::ipr(w, ph, ws.bhp), Scalar{0});
+                actual[ph] = std::max(-ws.surface_rates[pos[ph]], Scalar{0});
+                largest = std::max({largest, predicted[ph], actual[ph]});
+            }
+            for (int ph = 0; ph < Sys::NP; ++ph) {
+                const Scalar scale = std::max(predicted[ph], actual[ph]);
+                if (scale > floor && scale > Scalar{1e-3} * largest) {
+                    worst = std::max(worst, std::abs(actual[ph] - predicted[ph]) / scale);
+                }
+            }
+        }
+    }
+    return worst;
+}
+
+template<typename Scalar, typename IndexTraits>
+void
+BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+logActiveSetStateCheck(const int reportStepIdx) const
+{
+    if (!group_active_set_.has_value()) {
+        return;
+    }
+    const auto& schedule = well_model_.schedule();
+    const auto& summary_state = well_model_.summaryState();
+    const auto& pu = well_model_.phaseUsage();
+    const std::array<int, 3> pos{
+        pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx),
+        pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx),
+        pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx)};
+    if (std::any_of(pos.begin(), pos.end(), [](const int p) { return p < 0; })) {
+        return;
+    }
+    std::vector<std::string> names;
+    std::map<std::string, int> index;
+    for (const auto& [name, mode] : group_active_set_->groups) {
+        if (schedule.hasGroup(name, reportStepIdx)) {
+            index[name] = static_cast<int>(names.size());
+            names.push_back(name);
+        }
+    }
+    // Water, oil, gas per group from the well state, efficiency-weighted up the tree.
+    std::vector<Scalar> rates(3 * names.size(), Scalar{0});
+    auto addUp = [&](std::string h, Scalar f, const std::array<Scalar, 3>& q) {
+        while (true) {
+            if (const auto it = index.find(h); it != index.end()) {
+                for (int ph = 0; ph < 3; ++ph) {
+                    rates[3 * it->second + ph] += f * q[ph];
+                }
+            }
+            if (h == "FIELD") {
+                break;
+            }
+            const auto& hg = schedule.getGroup(h, reportStepIdx);
+            f *= static_cast<Scalar>(hg.getGroupEfficiencyFactor());
+            h = hg.parent();
+        }
+    };
+    for (const auto& well : well_model_.genericWells()) {
+        if (!well->isProducer() || !well->parallelWellInfo().isOwner()) {
+            continue;
+        }
+        const auto& ws = well_model_.wellState()[well->indexOfWell()];
+        if (ws.status != WellStatus::OPEN) {
+            continue;
+        }
+        std::array<Scalar, 3> q{};
+        for (int ph = 0; ph < 3; ++ph) {
+            q[ph] = std::max(-ws.surface_rates[pos[ph]], Scalar{0});
+        }
+        addUp(well->wellEcl().groupName(),
+              static_cast<Scalar>(well->wellEcl().getEfficiencyFactor()) * ws.efficiency_scaling_factor, q);
+    }
+    well_model_.comm().sum(rates.data(), rates.size());
+    if (well_model_.comm().rank() != 0) {
+        return;
+    }
+    for (const auto& sat_name : schedule.groupNames(reportStepIdx)) {
+        if (!schedule.getGroup(sat_name, reportStepIdx).hasSatelliteProduction()) {
+            continue;
+        }
+        using Rate = GSatProd::Rate;
+        const auto sat = schedule[reportStepIdx].satelliteProduction(sat_name).getRates(summary_state);
+        addUp(sat_name, Scalar{1}, {static_cast<Scalar>(sat[Rate::Water]), static_cast<Scalar>(sat[Rate::Oil]),
+                                    static_cast<Scalar>(sat[Rate::Gas])});
+    }
+    constexpr std::array<Group::ProductionCMode, 4> modes{
+        Group::ProductionCMode::ORAT, Group::ProductionCMode::WRAT,
+        Group::ProductionCMode::GRAT, Group::ProductionCMode::LRAT};
+    constexpr std::array<std::array<Scalar, 3>, 4> weights{{{0, 1, 0}, {1, 0, 0}, {0, 0, 1}, {1, 1, 0}}};
+    constexpr Scalar tol = 0.02;
+    std::string issues;
+    int off = 0, over = 0;
+    for (std::size_t k = 0; k < names.size(); ++k) {
+        const auto& group = schedule.getGroup(names[k], reportStepIdx);
+        if (!group.isProductionGroup()) {
+            continue;
+        }
+        const auto controls = group.productionControls(summary_state);
+        const std::array<double, 4> targets{controls.oil_target, controls.water_target,
+                                            controls.gas_target, controls.liquid_target};
+        const auto decided = group_active_set_->groups.at(names[k]);
+        for (int m = 0; m < 4; ++m) {
+            if (!group.has_control(modes[m]) || !(targets[m] > 0.0)) {
+                continue;
+            }
+            const Scalar t = static_cast<Scalar>(targets[m]);
+            Scalar v = 0.0;
+            for (int ph = 0; ph < 3; ++ph) {
+                v += weights[m][ph] * rates[3 * k + ph];
+            }
+            if (decided == modes[m] && std::abs(v - t) > tol * t) {
+                ++off;
+                issues += fmt::format(" {} on {} at {:.6g}/{:.6g};", names[k],
+                                      Group::ProductionCMode2String(modes[m]), v * unit::day, t * unit::day);
+            } else if (decided != modes[m] && v > (Scalar{1} + tol) * t) {
+                ++over;
+                issues += fmt::format(" {} ({}) over {} at {:.6g}/{:.6g};", names[k],
+                                      Group::ProductionCMode2String(decided),
+                                      Group::ProductionCMode2String(modes[m]), v * unit::day, t * unit::day);
+            }
+        }
+    }
+    OpmLog::debug(fmt::format("NetworkCheck at report step {} (well state): {}", reportStepIdx,
+                              issues.empty() ? std::string("consistent")
+                                  : fmt::format("{} off target, {} over a limit:{}", off, over, issues)));
 }
 
 template<typename Scalar, typename IndexTraits>

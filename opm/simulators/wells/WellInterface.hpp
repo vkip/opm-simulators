@@ -278,6 +278,15 @@ public:
                              WellStateType& well_state)
     { return this->solveWellWithBhp(simulator, dt, bhp, groupStateHelper, well_state); }
 
+    /// --network-newton-reopen-candidates: for a stopped producer, the implicit
+    /// IPR of a solve at the lowest bhp its tubing allows at a quarter of its
+    /// THP limit, kept as its trial inflow for this time step (none if it does
+    /// not flow there). Leaves the well and its state as they were; collective
+    /// over the well's ranks.
+    void computeNetworkTrialIpr(const Simulator& simulator,
+                                const GroupStateHelperType& groupStateHelper,
+                                WellStateType& well_state);
+
     bool wellUnderZeroRateTarget(const GroupStateHelperType& groupStateHelper) const;
 
     bool stoppedOrZeroRateTarget(const GroupStateHelperType& groupStateHelper) const;

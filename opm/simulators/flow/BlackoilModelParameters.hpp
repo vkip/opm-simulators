@@ -175,6 +175,13 @@ struct NetworkNewtonLateGroupSwitch { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonLateGroupSwitchTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonActiveSetActualRates { static constexpr bool value = false; };
+struct NetworkNewtonFixedControls { static constexpr bool value = false; };
+template<class Scalar>
+struct NetworkNewtonIprTolerance { static constexpr Scalar value = -1.0; };
+struct NetworkNewtonReopenCandidates { static constexpr bool value = false; };
+struct NetworkNewtonCheck { static constexpr bool value = false; };
+struct VfpUnclippedFloDerivative { static constexpr bool value = false; };
+struct ReopenIgnoreThpAtFixedControl { static constexpr bool value = false; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
 struct NetworkNewtonDampedStep { static constexpr bool value = false; };
 struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
@@ -445,6 +452,28 @@ public:
     /// In the last network balance of the window, the group active set counts each
     /// free well at no less than it produces now.
     bool network_newton_active_set_actual_rates_;
+
+    /// Keep each well's control through a Newton network solve, decided from its
+    /// start; re-decide and solve again outside the Newton until it holds.
+    bool network_newton_fixed_controls_;
+
+    /// Relative tolerance on the inflow lines the Newton network solve used, at the
+    /// wells' re-solved operating points; above it the network is solved again.
+    Scalar network_newton_ipr_tolerance_;
+
+    /// Offer dynamically stopped producers to the Newton network solve with a
+    /// trial inflow, and reopen those that flow in its solution.
+    bool network_newton_reopen_candidates_;
+
+    /// Log how the Newton network solution and the wells' rates sit against the
+    /// group active set's decisions.
+    bool network_newton_check_;
+
+    /// Use the unclipped flow derivative of production VFP tables.
+    bool vfp_unclipped_flo_derivative_;
+
+    /// In a solve at a fixed BHP, reopen a stopped well without its THP threshold.
+    bool reopen_ignore_thp_at_fixed_control_;
 
     /// Maximum Newton iterations in one simultaneous network solve.
     int network_newton_max_iterations_;
