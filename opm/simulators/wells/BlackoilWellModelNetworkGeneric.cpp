@@ -1256,8 +1256,9 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             as_group_of[w] = addGroup(well.groupName());
             as_groups[as_group_of[w]].wells.push_back(w);
         }
-        // Producers under these groups that are not in this solve load them
-        // with what they produce now, efficiency-weighted at each level.
+        // Producers under these groups that are not in this solve load the
+        // nearest of them with what they produce now, efficiency-weighted up to
+        // it; the group sums carry them further up.
         std::vector<Scalar> other(3 * as_groups.size(), Scalar{0});
         for (const auto& well : well_model_.genericWells()) {
             if (!well->isProducer() || system.wellIndex(well->name()) >= 0
@@ -1275,6 +1276,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                     for (int ph = 0; ph < Sys::NP; ++ph) {
                         other[3 * it->second + ph] += f * std::max(-ws.surface_rates[pos[ph]], Scalar{0});
                     }
+                    break;
                 }
                 if (h == "FIELD") {
                     break;
@@ -1302,6 +1304,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                     for (int ph = 0; ph < Sys::NP; ++ph) {
                         other[3 * it->second + ph] += f * q[ph];
                     }
+                    break;
                 }
                 if (h == "FIELD") {
                     break;
@@ -1435,6 +1438,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             auto r = solvePinning(from);
             for (int round = 1; round < 6 && r.converged && system.controlsWouldChange(r.state); ++round) {
                 ++this->newton_fixed_rounds_;
+                system.keepExactMultipliers(r.state);
                 system.finish();
                 r = solvePinning(r.node_pressure);
             }
@@ -1758,6 +1762,17 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                     }
                 }
                 system.clearPools();
+                // The producers outside the solve anywhere under each group, as
+                // its members are all the solve's wells under it.
+                std::vector<std::array<Scalar, 3>> other_sub(ng);
+                for (int k = ng - 1; k >= 0; --k) {
+                    other_sub[k] = as_groups[k].other;
+                    for (const int c : as_groups[k].children) {
+                        for (int ph = 0; ph < Sys::NP; ++ph) {
+                            other_sub[k][ph] += as_groups[c].gefac * other_sub[c][ph];
+                        }
+                    }
+                }
                 std::vector<int> row(ng, -1);
                 for (int k = 0; k < ng; ++k) {
                     if (next_mode[k] == Group::ProductionCMode::NONE || next_b[k] < 0) {
@@ -1770,7 +1785,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                     p.target = next_cap[k];
                     p.exact = true;
                     p.members = std::move(members[k]);
-                    p.fixed = modeRate(as_groups[k].other, b);
+                    p.fixed = modeRate(other_sub[k], b);
                     if (next_mode[k] == Group::ProductionCMode::FLD && as_groups[k].parent >= 0) {
                         p.parent = row[as_groups[k].parent];
                         p.guide = next_cap[k];
