@@ -125,6 +125,9 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_newton_pin_blockers_ = Parameters::Get<Parameters::NetworkNewtonPinBlockers>();
     network_newton_late_group_checks_ = Parameters::Get<Parameters::NetworkNewtonLateGroupChecks>();
     network_newton_late_group_switch_ = Parameters::Get<Parameters::NetworkNewtonLateGroupSwitch>();
+    network_newton_late_group_switch_tolerance_ =
+        Parameters::Get<Parameters::NetworkNewtonLateGroupSwitchTolerance<Scalar>>();
+    network_newton_active_set_actual_rates_ = Parameters::Get<Parameters::NetworkNewtonActiveSetActualRates>();
     network_newton_max_iterations_ = Parameters::Get<Parameters::NetworkNewtonMaxIterations>();
     network_newton_damped_step_ = Parameters::Get<Parameters::NetworkNewtonDampedStep>();
     network_newton_bhp_resolve_ = Parameters::Get<Parameters::NetworkNewtonBhpResolve>();
@@ -351,6 +354,14 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "--group-switch-tolerance, take another iteration in which the group goes to the usual "
          "group control for the rest of the attempt: its subtree's group controls and its wells' "
          "group constraints are checked as without the active set");
+    Parameters::Register<Parameters::NetworkNewtonLateGroupSwitchTolerance<Scalar>>
+        ("With --network-newton-late-group-switch: how far (as a fraction) a converged production "
+         "group's rate must exceed a rate target to be handed to the usual group control; "
+         "negative: --group-switch-tolerance");
+    Parameters::Register<Parameters::NetworkNewtonActiveSetActualRates>
+        ("With --network-newton-group-active-set: in the last network balance of the NUPCOL "
+         "window, the group active set counts each well it leaves free at no less than the rate "
+         "the well produces now, rather than only at the rate the network solution gives it");
     Parameters::Register<Parameters::NetworkNewtonMaxIterations>
         ("Maximum Newton iterations in one simultaneous network solve; a solve that has not "
          "converged by then is handed back to the relaxed update for that sub-iteration "

@@ -310,6 +310,8 @@ public:
         int update = -1;
     };
     void useNewtonGroupActiveSet(const bool on) { newton_group_active_set_ = on; }
+    /// See --network-newton-active-set-actual-rates.
+    void useActiveSetActualRates(const bool on) { as_actual_rates_ = on; }
     void setGroupSwitchTolerance(const Scalar tol) { group_switch_tolerance_ = tol; }
     /// The set from the current pressure update; nullopt if none was decided in it.
     const GroupActiveSet* currentGroupActiveSet() const
@@ -500,6 +502,7 @@ protected:
     bool newton_cliff_shut_ = false;
     bool newton_line_search_ = false;
     bool newton_group_active_set_ = false;
+    bool as_actual_rates_ = false;
     Scalar group_switch_tolerance_ = 0.0;
     mutable std::optional<GroupActiveSet> group_active_set_;
     /// --network-hold-dying-nodes: per production node, the pressure to hold
