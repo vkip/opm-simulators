@@ -172,6 +172,9 @@ struct NetworkNewtonRelaxedRetry { static constexpr bool value = false; };
 struct NetworkNewtonPinBlockers { static constexpr int value = 0; };
 struct NetworkNewtonLateGroupChecks { static constexpr int value = 0; };
 struct NetworkNewtonLateGroupSwitch { static constexpr bool value = false; };
+template<class Scalar>
+struct NetworkNewtonLateGroupSwitchTolerance { static constexpr Scalar value = -1.0; };
+struct NetworkNewtonActiveSetActualRates { static constexpr bool value = false; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
 struct NetworkNewtonDampedStep { static constexpr bool value = false; };
 struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
@@ -434,6 +437,14 @@ public:
     /// A production group above a rate target when the Newton iterations converge
     /// goes to OPM's group control for the rest of the attempt.
     bool network_newton_late_group_switch_;
+
+    /// How far over a target a converged group must be to be handed over; < 0: the
+    /// group switch tolerance.
+    Scalar network_newton_late_group_switch_tolerance_;
+
+    /// In the last network balance of the window, the group active set counts each
+    /// free well at no less than it produces now.
+    bool network_newton_active_set_actual_rates_;
 
     /// Maximum Newton iterations in one simultaneous network solve.
     int network_newton_max_iterations_;

@@ -1275,6 +1275,10 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     const bool as_on = active_set && as_unsupported.empty() && !as_groups.empty()
         && std::any_of(as_groups.begin(), as_groups.end(),
                        [](const AsGroup& g) { return !g.limits.empty(); });
+    // --network-newton-active-set-actual-rates: by the last balance of the window
+    // the wells' rates are close to converged.
+    const bool actual_floor = as_on && this->as_actual_rates_ && this->shouldBalance(reportStepIdx)
+        && !this->willBalanceOnNextIteration(reportStepIdx);
 
     // --network-hold-dying-nodes keeps a node whose flow died at its last converged
     // pressure for the rest of the step, and its wells flowing. Unless the solve
@@ -1323,6 +1327,11 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                                          static_cast<Scalar>(g.own_guide)});
             inputs.insert(inputs.end(), g.guide.begin(), g.guide.end());
             inputs.insert(inputs.end(), g.other.begin(), g.other.end());
+        }
+        if (actual_floor) {
+            for (const auto& w : system.wells()) {
+                inputs.push_back(w.q_start);
+            }
         }
     }
     if (const auto it = last_production_solve_.find(root.name());
@@ -1468,6 +1477,18 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             }
             return q;
         };
+        // What each free well produces now: its inflow at the bhp that gives its current rate.
+        std::vector<std::array<Scalar, 3>> q_now(actual_floor ? nw : 0);
+        for (std::size_t w = 0; w < q_now.size(); ++w) {
+            const auto& sw = system.wells()[w];
+            const Scalar b = sw.ipr_b[sw.cp];
+            if (as_free[w] && sw.q_start > Scalar{0} && b < Scalar{0}) {
+                const Scalar bhp = (sw.q_start - sw.ipr_a[sw.cp]) / b;
+                for (int ph = 0; ph < Sys::NP; ++ph) {
+                    q_now[w][ph] = std::max(Sys::ipr(sw, ph, bhp), Scalar{0});
+                }
+            }
+        }
         std::vector<std::pair<int, Scalar>> held(nw, {-1, Scalar{0}});   // mode, share (well rate)
         std::vector<Group::ProductionCMode> cmode(ng, Group::ProductionCMode::NONE);
         int solves = 1;
@@ -1479,6 +1500,11 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 q[w] = held[w].first >= 0
                     ? deliverable(w, result.node_pressure[system.wells()[w].node])
                     : result.well_phase_rates[w];
+                if (actual_floor) {
+                    for (int ph = 0; ph < Sys::NP; ++ph) {
+                        q[w][ph] = std::max(q[w][ph], q_now[w][ph]);
+                    }
+                }
             }
             // Deliverable per group and mode, own limits applied, bottom-up:
             // a group's index is above its parent's.
@@ -1676,10 +1702,11 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 }
             }
             OpmLog::debug(fmt::format("Network: group active set under {} at report step {} after {} "
-                                      "solves{}: on target{}; following their parents{}; {} wells held; "
+                                      "solves{}{}: on target{}; following their parents{}; {} wells held; "
                                       "deliverable/target{}",
                                       root.name(), reportStepIdx, solves,
                                       settled ? "" : " (shares not settled)",
+                                      actual_floor ? " (wells at no less than their rates now)" : "",
                                       on.empty() ? " none" : on, fld.empty() ? " none" : fld, n_held,
                                       limits_seen));
             decided = std::move(set);
