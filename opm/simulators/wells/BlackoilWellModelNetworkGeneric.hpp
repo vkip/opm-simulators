@@ -315,6 +315,7 @@ public:
     /// See --network-newton-fixed-controls, --network-newton-reopen-candidates
     /// and --network-newton-check.
     void useNewtonFixedControls(const bool on) { newton_fixed_controls_ = on; }
+    void useNewtonExactTargets(const bool on) { newton_exact_targets_ = on; }
     void useNewtonReopenCandidates(const bool on) { newton_reopen_candidates_ = on; }
     void useNewtonCheck(const bool on) { newton_check_ = on; }
     /// Fixed-control solves: solves, extra decisions, fallbacks to switching.
@@ -529,6 +530,7 @@ protected:
     bool newton_group_active_set_ = false;
     bool as_actual_rates_ = false;
     bool newton_fixed_controls_ = false;
+    bool newton_exact_targets_ = false;
     bool newton_reopen_candidates_ = false;
     bool newton_check_ = false;
     mutable long newton_fixed_solves_ = 0;

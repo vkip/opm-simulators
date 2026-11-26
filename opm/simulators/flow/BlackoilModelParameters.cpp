@@ -129,6 +129,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
         Parameters::Get<Parameters::NetworkNewtonLateGroupSwitchTolerance<Scalar>>();
     network_newton_active_set_actual_rates_ = Parameters::Get<Parameters::NetworkNewtonActiveSetActualRates>();
     network_newton_fixed_controls_ = Parameters::Get<Parameters::NetworkNewtonFixedControls>();
+    network_newton_exact_group_targets_ = Parameters::Get<Parameters::NetworkNewtonExactGroupTargets>();
     network_newton_ipr_tolerance_ = Parameters::Get<Parameters::NetworkNewtonIprTolerance<Scalar>>();
     network_newton_reopen_candidates_ = Parameters::Get<Parameters::NetworkNewtonReopenCandidates>();
     network_newton_check_ = Parameters::Get<Parameters::NetworkNewtonCheck>();
@@ -373,6 +374,12 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "from where the solve starts, so that the Newton iterates on a smooth system; at its "
          "solution decide again and solve again until the decision holds (at most 6 solves), "
          "else solve as without the option");
+    Parameters::Register<Parameters::NetworkNewtonExactGroupTargets>
+        ("With --network-newton-group-active-set: solve the groups it puts on a target (or on "
+         "their parent's) as exact rows of the network solve, one multiplier per group, with "
+         "the wells it holds on their guide-rate shares of it and every control kept through "
+         "the solve; decide again from the solution until the decision repeats (at most 4 "
+         "decisions), instead of holding the wells at fixed shares");
     Parameters::Register<Parameters::NetworkNewtonIprTolerance<Scalar>>
         ("With --network-newton-skip-confirmation: relative tolerance on the inflow lines the "
          "production network solve used, measured at the operating points the wells reach in "
