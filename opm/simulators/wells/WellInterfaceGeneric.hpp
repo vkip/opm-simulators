@@ -38,6 +38,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Opm
@@ -178,6 +179,10 @@ public:
     /// Throw a NumericalProblem on all the ranks sharing this well if any of them
     /// had \p failure in its own perforations. Collective over the well's ranks.
     void throwPerforationFailureOnAllRanks(const std::optional<std::string>& failure) const;
+
+    /// Whether \p b holds on any of the well's ranks; a disagreement is reported on
+    /// stderr with \p where. Collective over the well's ranks.
+    bool onAnyRank(const bool b, std::string_view where) const;
 
     const std::vector<Scalar>& perfDepth() const { return perf_depth_; }
 
