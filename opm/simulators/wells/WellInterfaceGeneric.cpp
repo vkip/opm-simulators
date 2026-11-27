@@ -55,9 +55,11 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -1171,6 +1173,24 @@ throwPerforationFailureOnAllRanks(const std::optional<std::string>& failure) con
         ? *failure
         : fmt::format("A perforation of well {} failed on another rank sharing it", name());
     OPM_THROW_NOLOG(NumericalProblem, msg);
+}
+
+template<typename Scalar, typename IndexTraits>
+bool WellInterfaceGeneric<Scalar, IndexTraits>::
+onAnyRank(const bool b, std::string_view where) const
+{
+    const auto& comm = parallel_well_info_.communication();
+    if (comm.size() < 2) {
+        return b;
+    }
+    std::array<int, 2> seen{b ? 1 : 0, b ? 0 : 1};
+    comm.max(seen.data(), 2);
+    if (seen[0] == 1 && seen[1] == 1) {
+        std::cerr << fmt::format("WELL RANK DIVERGENCE well {} rank {}/{}: {} is {} here, not on all its ranks\n",
+                                 name(), comm.rank(), comm.size(), where, b)
+                  << std::flush;
+    }
+    return seen[0] == 1;
 }
 
 template class WellInterfaceGeneric<double, BlackOilDefaultFluidSystemIndices>;
