@@ -32,6 +32,7 @@
 
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <dune/common/timer.hh>
 #include <opm/simulators/wells/WellInterfaceGeneric.hpp>
@@ -2974,6 +2975,24 @@ updatePressures(const int reportStepIdx,
             it->second = std::min(it->second, ws.thp);
         }
     }
+    // Over every rank's wells: a node's pressure must come out the same on all of them.
+    for (const auto& network : details::activeNetworks(well_model_.schedule(), reportStepIdx)) {
+        auto& floors = plateau_floor[details::domainIndex(network.domain)];
+        const auto& names = network.network.get().node_names();
+        std::vector<Scalar> buf(names.size(), std::numeric_limits<Scalar>::max());
+        for (std::size_t n = 0; n < names.size(); ++n) {
+            if (const auto f = floors.find(names[n]); f != floors.end()) {
+                buf[n] = f->second;
+            }
+        }
+        well_model_.comm().min(buf.data(), static_cast<int>(buf.size()));
+        floors.clear();
+        for (std::size_t n = 0; n < names.size(); ++n) {
+            if (buf[n] < std::numeric_limits<Scalar>::max()) {
+                floors[names[n]] = buf[n];
+            }
+        }
+    }
 
     // Nodes a simultaneous solve has placed this pass, per domain; the update
     // below treats them differently.
@@ -3181,6 +3200,53 @@ updatePressures(const int reportStepIdx,
             }
         }
     }
+    // Every rank takes rank 0's node pressures: the ranks of a distributed well
+    // must get the same THP limit, whatever rank-local input reached the update.
+    if (const auto& comm = well_model_.comm(); comm.size() > 1) {
+        constexpr Scalar missing = std::numeric_limits<Scalar>::max();
+        Scalar spread = 0.0;
+        std::string where;
+        for (const auto& network : details::activeNetworks(well_model_.schedule(), reportStepIdx)) {
+            auto& pressures = this->nodePressures(network.domain);
+            auto& invalid = this->invalidNodes(network.domain);
+            const auto& names = network.network.get().node_names();
+            std::vector<Scalar> buf(2 * names.size(), missing);
+            for (std::size_t n = 0; n < names.size(); ++n) {
+                if (const auto it = pressures.find(names[n]); it != pressures.end()) {
+                    buf[2 * n] = it->second;
+                }
+                buf[2 * n + 1] = invalid.count(names[n]) > 0 ? Scalar{1} : Scalar{0};
+            }
+            const auto mine = buf;
+            comm.broadcast(buf.data(), static_cast<int>(buf.size()), 0);
+            for (std::size_t n = 0; n < names.size(); ++n) {
+                const Scalar diff = (buf[2 * n] == missing) != (mine[2 * n] == missing)
+                    ? missing : std::abs(buf[2 * n] - mine[2 * n]);
+                if (diff > spread) {
+                    spread = diff;
+                    where = names[n];
+                }
+                if (buf[2 * n] == missing) {
+                    pressures.erase(names[n]);
+                } else {
+                    pressures[names[n]] = buf[2 * n];
+                }
+                if (buf[2 * n + 1] > Scalar{0}) {
+                    invalid.insert(names[n]);
+                } else {
+                    invalid.erase(names[n]);
+                }
+            }
+        }
+        if (spread > Scalar{0}) {
+            std::cerr << fmt::format("NETWORK RANK CHECK report step {} rank {}: node {} pressure differs from "
+                                     "rank 0's by {:.6g} bar; rank 0's is used\n",
+                                     reportStepIdx, comm.rank(), where,
+                                     spread == missing ? spread : spread / unit::barsa)
+                      << std::flush;
+        }
+    }
+
     // The relaxed update above moves the stored node pressures after
     // computePressures() derived the branch data, so a branch below a node the
     // simultaneous solve placed reports a drop belonging to pressures the node no
