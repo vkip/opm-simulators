@@ -1259,7 +1259,7 @@ namespace Opm
         bool converged = true;
         auto& ws = well_state.well(this->index_of_well_);
         // if well is stopped, check if we can reopen with explicit fraction
-        if (this->wellIsStopped()) {
+        if (this->onAnyRank(this->wellIsStopped(), "stopped before the operability solve")) {
             this->openWell();
             const bool use_vfpexplicit = this->operability_status_.use_vfpexplicit;
             this->operability_status_.use_vfpexplicit = true;
@@ -1306,7 +1306,8 @@ namespace Opm
 
         const bool isThp = ws.production_cmode == Well::ProducerCMode::THP;
         // check stability of solution under thp-control
-        if (converged && !stoppedOrZeroRateTarget(groupStateHelper) && isThp) {
+        if (!this->onAnyRank(!(converged && !stoppedOrZeroRateTarget(groupStateHelper) && isThp),
+                             "no stability check after the operability solve")) {
             auto rates = well_state.well(this->index_of_well_).surface_rates;
             this->adaptRatesForVFP(rates);
             this->updateIPRImplicit(simulator, groupStateHelper, well_state);
@@ -1621,7 +1622,7 @@ namespace Opm
             const bool converged = solveWellWithBhp(
                 simulator, dt, bhp_limit, groupStateHelper, well_state
             );
-            if (!converged || this->wellIsStopped()) {
+            if (this->onAnyRank(!converged || this->wellIsStopped(), "no operable bhp at the bhp limit")) {
                 return std::nullopt;
             }
 
@@ -1635,7 +1636,7 @@ namespace Opm
         const bool converged = solveWellWithBhp(
             simulator, dt, bhp_min, groupStateHelper, well_state
         );
-        if (!converged || this->wellIsStopped()) {
+        if (this->onAnyRank(!converged || this->wellIsStopped(), "no operable bhp (solve failed or stopped)")) {
             return std::nullopt;
         }
         this->updateIPRImplicit(simulator, groupStateHelper, well_state);
