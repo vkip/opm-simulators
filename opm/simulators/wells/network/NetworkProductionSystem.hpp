@@ -318,7 +318,8 @@ public:
         const int nn = numNodes();
         const auto pinnable = [&](const int w) {
             const auto& well = wells_[w];
-            return !well.pinned && !well.shut && well.pool < 0 && hasTubing(well);
+            return !well.pinned && !well.shut && !lift_shut_[w] && !lift_released_[w] && well.pool < 0
+                && hasTubing(well);
         };
         std::vector<char> blocking(nw, 0);
         std::vector<std::string> sets;
@@ -460,6 +461,12 @@ public:
                                    unit::convert::from(1.0, unit::cubic(unit::meter) / unit::day));
         }
         potential_grid_.assign(wells_.size(), {});
+        no_lift_cap_.assign(wells_.size(), Scalar{-1});
+        if (lift_shut_.size() != wells_.size()) {
+            lift_shut_.assign(wells_.size(), 0);
+            lift_shut_limit_.assign(wells_.size(), Scalar{0});
+            lift_released_.assign(wells_.size(), 0);
+        }
         recent_.assign(wells_.size(), {Control::Thp, Control::Thp});
         cmpl_.assign(wells_.size(), 0);
         cmpl_dead_.assign(wells_.size(), 0);
@@ -775,7 +782,8 @@ public:
                 control = (bhp - well.bhp_limit) / pressure_scale_;
                 break;
             case Control::OilRate:
-                control = (q[well.cp] - well.oil_rate_limit) / rate_scale_;
+                control = (q[well.cp] - (no_lift_cap_[w] >= Scalar{0} ? no_lift_cap_[w]
+                                                                      : well.oil_rate_limit)) / rate_scale_;
                 break;
             case Control::Grup:
                 control = (q[well.cp] - well.guide * x[lambdaIdx()]) / rate_scale_;
@@ -966,7 +974,7 @@ public:
                 // the multiplier has pushed past its tubing has to leave its share.
                 const Scalar lambda = std::max(x[poolIdx(k)], Scalar{0});
                 for (int w = 0; w < n; ++w) {
-                    if (wells_[w].pool == k && !wells_[w].pinned && !wells_[w].shut) {
+                    if (wells_[w].pool == k && !wells_[w].pinned && !wells_[w].shut && !lift_shut_[w]) {
                         pool_share[w] = modeToCp(wells_[w], wells_[w].pool_guide * lambda);
                     }
                 }
@@ -976,7 +984,7 @@ public:
             std::vector<char> in(n, 0);
             for (int w = 0; w < n; ++w) {
                 const auto& well = wells_[w];
-                if (well.pool != k || well.pinned || well.shut) { continue; }
+                if (well.pool != k || well.pinned || well.shut || lift_shut_[w]) { continue; }
                 in[w] = 1;
                 g[w] = well.pool_guide;
                 own_mode[w] = cpToMode(well, own[w]);
@@ -991,6 +999,12 @@ public:
 
         for (int w = 0; w < n; ++w) {
             const auto& well = wells_[w];
+            no_lift_cap_[w] = Scalar{-1};
+            if (lift_shut_[w]) {
+                changed |= (controls_[w] != Control::Shut);
+                controls_[w] = Control::Shut;
+                continue;
+            }
             if (well.pinned) {
                 changed |= (controls_[w] != Control::OilRate);
                 controls_[w] = Control::OilRate;
@@ -1058,6 +1072,19 @@ public:
             if (well.oil_rate_limit > Scalar{0}) {
                 consider(Control::OilRate, well.oil_rate_limit);
             }
+            // A well whose tubing cannot lift here is held to the rate it has
+            // now rather than let up to its rate or bhp limit, which would raise
+            // the node pressure further on flow the well model would not give.
+            if (no_lift_cap_on_ && no_lift[w]) {
+                Scalar cap = std::max(well.q_start, Scalar{0});
+                if (well.oil_rate_limit > Scalar{0}) {
+                    cap = std::min(cap, well.oil_rate_limit);
+                }
+                if (cap < smallest) {
+                    no_lift_cap_[w] = cap;
+                    consider(Control::OilRate, cap);
+                }
+            }
             if (grouped() && well.in_group) {
                 consider(Control::Grup, share[w]);
             }
@@ -1108,7 +1135,7 @@ public:
                 wanted = Control::Tied;           // sticky: the row decides
             } else if (analytic_jacobian_ && wanted != controls_[w] && wanted == recent_[w][0]
                        && (wanted == Control::OilRate || controls_[w] == Control::OilRate)
-                       && well.oil_rate_limit > Scalar{0} && hasTubing(well)) {
+                       && well.oil_rate_limit > Scalar{0} && hasTubing(well) && no_lift_cap_[w] < Scalar{0}) {
                 // Only with the assembled Jacobian: the row is not smooth at
                 // the origin, and a difference that straddles the kink is not
                 // a derivative of anything.
@@ -1125,6 +1152,23 @@ public:
 
     State start(const State& node_pressure) const override
     {
+        if (lift_bound_) {
+            // Which wells the bound protects: those the well model has flowing
+            // that lift at the pressure their node starts at.
+            lift_start_p_.assign(node_pressure.begin(), node_pressure.end());
+            lift_limit_.assign(wells_.size(), Scalar{0});
+            lift_alive_.assign(wells_.size(), 0);
+            lift_clamps_.assign(nodes_.size(), 0);
+            lift_clamped_run_.assign(nodes_.size(), 0);
+            for (int w = 0; w < numWells(); ++w) {
+                const auto& well = wells_[w];
+                const Scalar p = node_pressure[well.node];
+                lift_alive_[w] = well.node > 0 && !lift_shut_[w] && !well.shut && !well.candidate
+                    && hasTubing(well) && well.q_start > Scalar{0} && well.ipr_b[well.cp] < Scalar{0}
+                    && !(well.dead_above > Scalar{0} && p >= well.dead_above)
+                    && cachedThpPotential(well, p) > Scalar{0};
+            }
+        }
         State x(size(), 0.0);
         for (int n = 1; n <= numNodes(); ++n) {
             x[pIdx(n)] = node_pressure[n];
@@ -1155,6 +1199,9 @@ public:
                 } else if (well.candidate && !(found > Scalar{0})) {
                     q_oil = 0.0;
                 }
+            }
+            if (lift_shut_[w]) {
+                q_oil = 0.0;
             }
             q_oil = std::max(q_oil, Scalar{0});
             const Scalar bhp = (well.ipr_b[well.cp] < Scalar{0})
@@ -1338,10 +1385,126 @@ public:
                 if (x[bhpIdx(w)] > lower) { d = std::max(d, lower - x[bhpIdx(w)]); }
             }
             alpha = Scalar{1};
-            return limitCmplRates(x, out, alpha);
+            return boundLift(x, limitCmplRates(x, out, alpha));
         }
-        return limitCmplRates(x, dx, alpha);
+        return boundLift(x, limitCmplRates(x, dx, alpha));
     }
+
+    /// --network-newton-lift-bound: no step takes a node's pressure above the
+    /// lift limit, less the margin, of a well under it that flows and lifts at
+    /// the start. Above it the well model would stop the well, while the system
+    /// would carry it on, on its bhp or rate limit, through tubing that cannot
+    /// lift. Only the pressure is cut back (a projection): one step length for
+    /// everything would stop every other node at the first that reaches its bound.
+    State boundLift(const State& x, State step) const
+    {
+        if (!lift_bound_) {
+            return step;
+        }
+        for (int n = 1; n <= numNodes(); ++n) {
+            Scalar& d = step[pIdx(n)];
+            if (!(d > Scalar{0}) || isChoke(n) || node_held_[n] > Scalar{0}) {
+                lift_clamped_run_[n] = 0;
+                continue;
+            }
+            const Scalar p = x[pIdx(n)];
+            const Scalar cap = liftCap(n, p + d);
+            if (p + d > cap) {
+                d = std::max(cap - p, Scalar{0});
+                ++lift_clamps_[n];
+                ++lift_clamped_run_[n];
+            } else {
+                lift_clamped_run_[n] = 0;
+            }
+        }
+        return step;
+    }
+
+    /// The highest pressure node n may step to on its way to \p target: the
+    /// lowest lift limit, less the margin, of its protected wells that cannot
+    /// lift at \p target (or whose limit is known already); max() if none.
+    Scalar liftCap(const int n, const Scalar target) const
+    {
+        Scalar cap = std::numeric_limits<Scalar>::max();
+        for (const int w : wells_at_[n]) {
+            if (!lift_alive_[w] || lift_shut_[w]) {
+                continue;
+            }
+            if (!(lift_limit_[w] > Scalar{0})) {
+                if (!(target > lift_start_p_[n])
+                    || cachedThpPotential(wells_[w], target) > Scalar{0}) {
+                    continue;
+                }
+                // It lifts at the start pressure and not at target.
+                Scalar lo = lift_start_p_[n], hi = target;
+                while (hi - lo > Scalar{0.01} * unit::barsa) {
+                    const Scalar mid = Scalar{0.5} * (lo + hi);
+                    (cachedThpPotential(wells_[w], mid) > Scalar{0} ? lo : hi) = mid;
+                }
+                lift_limit_[w] = lo;
+            }
+            cap = std::min(cap, lift_limit_[w] - lift_margin_);
+        }
+        return cap;
+    }
+
+    /// After a solve that failed with the bound: at each node the bound held
+    /// back on each of the last three steps or more, the protected well with
+    /// the lowest lift limit. There is no solution with all of them flowing;
+    /// that one is the first the well model would stop.
+    std::vector<int> liftBlockers(const Result<Scalar>&) const
+    {
+        std::vector<int> out;
+        if (!lift_bound_ || lift_clamped_run_.empty()) {
+            return out;
+        }
+        for (int n = 1; n <= numNodes(); ++n) {
+            if (lift_clamped_run_[n] < 3) {
+                continue;
+            }
+            int weakest = -1;
+            for (const int w : wells_at_[n]) {
+                if (lift_alive_[w] && !lift_shut_[w] && lift_limit_[w] > Scalar{0}
+                    && (weakest < 0 || lift_limit_[w] < lift_limit_[weakest])) {
+                    weakest = w;
+                }
+            }
+            if (weakest >= 0) {
+                out.push_back(weakest);
+            }
+        }
+        return out;
+    }
+
+    /// Shut a well for the rest of this system's solves: the lift bound found
+    /// no solution with it flowing. Call finish() after.
+    void shutForLift(const int w)
+    {
+        lift_shut_limit_[w] = liftLimit(w);
+        lift_shut_[w] = 1;
+    }
+    /// A well pinned at a rate is a source whatever the node pressure, so the
+    /// bound cannot hold it back; let it go to its own limits instead, the
+    /// rate it was pinned at becoming its rate limit, so its tubing can hold
+    /// it below that rate. It is not pinned again. Call finish() after.
+    void releaseForLift(const int w)
+    {
+        wells_[w].pinned = false;
+        lift_released_[w] = 1;
+    }
+    bool liftReleased(const int w) const { return lift_released_[w] != 0; }
+    bool liftShut(const int w) const { return lift_shut_[w] != 0; }
+    /// The pressure at which a protected well's tubing stops lifting, as far as
+    /// the bound needed to know it in the last solve; zero if it did not. For a
+    /// well the bound shut, the limit it was shut at.
+    Scalar liftLimit(const int w) const
+    {
+        if (!lift_shut_limit_.empty() && lift_shut_[w]) {
+            return lift_shut_limit_[w];
+        }
+        return lift_limit_.empty() ? Scalar{0} : lift_limit_[w];
+    }
+    int liftClamps(const int node) const { return lift_clamps_.empty() ? 0 : lift_clamps_[node]; }
 
     State limitCmplRates(const State& x, const State& dx, const Scalar alpha) const
     {
@@ -1426,6 +1589,22 @@ public:
     /// Decide every well's control on the first iterate of a solve and keep it
     /// for the rest of that solve (finish() starts a new decision).
     void setFixedControls(const bool on) { fixed_controls_ = on; }
+
+    /// Keep each node's pressure, step by step, at or below the lift limit of
+    /// the wells under it that flow and lift at the start, less \p margin (see
+    /// boundLift()). A solve that cannot converge so shuts the weakest of them
+    /// (solvePinningBlockers()).
+    void setLiftBound(const bool on, const Scalar margin)
+    {
+        lift_bound_ = on;
+        lift_margin_ = margin;
+    }
+    bool usesLiftBound() const { return lift_bound_; }
+
+    /// A free well whose tubing cannot lift at the iterate's node pressure
+    /// (thp control unavailable) is held to the rate it has now (q_start), or
+    /// its rate limit if that is lower, instead of its rate or bhp limit.
+    void setNoLiftCap(const bool on) { no_lift_cap_on_ = on; }
 
     /// The next solve starts the exact rows at the multipliers of \p x, so
     /// that the controls it decides there see the shares they scale to.
@@ -1729,6 +1908,18 @@ private:
     bool controls_fixed_now_ = false;
     std::vector<char> cliff_;           // shut by setCliffShut() this solve; empty until decided
     std::vector<char> marginal_;        // shut by setMarginalShut() this solve; empty until decided
+    bool lift_bound_ = false;
+    bool no_lift_cap_on_ = false;
+    std::vector<Scalar> no_lift_cap_;             // the OilRate row's rate while capped; < 0 none
+    Scalar lift_margin_ = Scalar{0.1} * unit::barsa;
+    std::vector<char> lift_shut_;                 // shut by the lift bound; kept through finish()
+    std::vector<Scalar> lift_shut_limit_;         // the lift limit a well was shut at
+    std::vector<char> lift_released_;             // unpinned by the lift bound; kept through finish()
+    mutable std::vector<char> lift_alive_;        // protected by the bound in this solve
+    mutable std::vector<Scalar> lift_limit_;      // highest node pressure it lifts at; 0 not known
+    mutable std::vector<Scalar> lift_start_p_;    // node pressures this solve started from
+    mutable std::vector<int> lift_clamps_;        // per node: steps the bound cut this solve
+    mutable std::vector<int> lift_clamped_run_;   // per node: consecutive steps the bound cut
     /// Died during this solve -- the scan found no crossing at some iterate
     /// -- and stays shut for the rest of it. Reviving with the pressure the
     /// shut-in lowers makes a system with no fixed point.
@@ -1750,7 +1941,11 @@ private:
 /// solve(), and if it fails, pin the wells that kept it from converging at the
 /// rate the well model has them at -- the relaxed update's treatment of every
 /// well -- and solve again from the same start, at most \p rounds times. The
-/// wells pinned are appended to \p pinned.
+/// wells pinned are appended to \p pinned. With the lift bound, a solve that
+/// failed against the bound first lets go of the weakest well at each node it
+/// held (ProductionSystem::liftBlockers()) -- to its own limits if it was
+/// pinned at a rate, shut if it was not -- at most six times; those rounds do
+/// not count against \p rounds.
 template<class Scalar, class Globalisation>
 Result<Scalar> solvePinningBlockers(ProductionSystem<Scalar>& system,
                                     const std::vector<Scalar>& guess,
@@ -1760,17 +1955,43 @@ Result<Scalar> solvePinningBlockers(ProductionSystem<Scalar>& system,
                                     std::vector<int>& pinned)
 {
     auto result = solve(system, guess, params, globalisation);
-    for (int round = 0; round < rounds && !result.converged; ++round) {
-        const auto blocking = system.blockingWells(result, params.tolerance);
-        if (blocking.empty()) {
-            break;
+    int pin_rounds = 0, lift_rounds = 0;
+    std::vector<int> released;
+    while (!result.converged) {
+        auto weakest = lift_rounds < 6 ? system.liftBlockers(result) : std::vector<int>{};
+        // A well let go of in the last round that the solve still fails with
+        // is shut, as a free well at the bound would be.
+        const bool retry_shut = weakest.empty() && !released.empty() && lift_rounds < 6;
+        if (retry_shut) {
+            weakest = released;
         }
-        for (const int w : blocking) {
-            auto& well = system.wellToModify(w);
-            well.pinned = true;
-            well.oil_rate_limit = std::max(well.q_start, Scalar{0});
-            well.guide = well.oil_rate_limit;
-            pinned.push_back(w);
+        released.clear();
+        if (!weakest.empty()) {
+            ++lift_rounds;
+            for (const int w : weakest) {
+                if (system.wells()[w].pinned) {
+                    system.releaseForLift(w);
+                    released.push_back(w);
+                } else {
+                    system.shutForLift(w);
+                }
+            }
+        } else {
+            if (pin_rounds >= rounds) {
+                break;
+            }
+            const auto blocking = system.blockingWells(result, params.tolerance);
+            if (blocking.empty()) {
+                break;
+            }
+            ++pin_rounds;
+            for (const int w : blocking) {
+                auto& well = system.wellToModify(w);
+                well.pinned = true;
+                well.oil_rate_limit = std::max(well.q_start, Scalar{0});
+                well.guide = well.oil_rate_limit;
+                pinned.push_back(w);
+            }
         }
         system.finish();
         result = solve(system, guess, params, globalisation);
