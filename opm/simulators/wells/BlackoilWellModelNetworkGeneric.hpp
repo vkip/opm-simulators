@@ -311,7 +311,11 @@ public:
     };
     void useNewtonGroupActiveSet(const bool on) { newton_group_active_set_ = on; }
     /// See --network-newton-active-set-actual-rates.
-    void useActiveSetActualRates(const bool on) { as_actual_rates_ = on; }
+    void useActiveSetActualRates(const bool on, const bool always = false)
+    {
+        as_actual_rates_ = on;
+        as_actual_rates_all_ = always;
+    }
     /// See --network-newton-fixed-controls, --network-newton-reopen-candidates
     /// and --network-newton-check.
     void useNewtonFixedControls(const bool on) { newton_fixed_controls_ = on; }
@@ -529,6 +533,7 @@ protected:
     bool newton_line_search_ = false;
     bool newton_group_active_set_ = false;
     bool as_actual_rates_ = false;
+    bool as_actual_rates_all_ = false;
     bool newton_fixed_controls_ = false;
     bool newton_exact_targets_ = false;
     bool newton_reopen_candidates_ = false;

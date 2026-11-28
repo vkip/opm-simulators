@@ -128,6 +128,8 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_newton_late_group_switch_tolerance_ =
         Parameters::Get<Parameters::NetworkNewtonLateGroupSwitchTolerance<Scalar>>();
     network_newton_active_set_actual_rates_ = Parameters::Get<Parameters::NetworkNewtonActiveSetActualRates>();
+    network_newton_active_set_actual_rates_all_ =
+        Parameters::Get<Parameters::NetworkNewtonActiveSetActualRatesAll>();
     network_newton_fixed_controls_ = Parameters::Get<Parameters::NetworkNewtonFixedControls>();
     network_newton_exact_group_targets_ = Parameters::Get<Parameters::NetworkNewtonExactGroupTargets>();
     network_newton_ipr_tolerance_ = Parameters::Get<Parameters::NetworkNewtonIprTolerance<Scalar>>();
@@ -369,6 +371,9 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("With --network-newton-group-active-set: in the last network balance of the NUPCOL "
          "window, the group active set counts each well it leaves free at no less than the rate "
          "the well produces now, rather than only at the rate the network solution gives it");
+    Parameters::Register<Parameters::NetworkNewtonActiveSetActualRatesAll>
+        ("As --network-newton-active-set-actual-rates, in every network balance: a solve that "
+         "transiently stops wells (a node whose flow dies) does not take their group off its target");
     Parameters::Register<Parameters::NetworkNewtonFixedControls>
         ("--network-solver=newton: keep each well's control through a network solve, decided "
          "from where the solve starts, so that the Newton iterates on a smooth system; at its "
