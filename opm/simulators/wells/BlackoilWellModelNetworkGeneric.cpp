@@ -1330,8 +1330,10 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                        [](const AsGroup& g) { return !g.limits.empty(); });
     // --network-newton-active-set-actual-rates: by the last balance of the window
     // the wells' rates are close to converged.
-    const bool actual_floor = as_on && this->as_actual_rates_ && this->shouldBalance(reportStepIdx)
-        && !this->willBalanceOnNextIteration(reportStepIdx);
+    const bool actual_floor = as_on
+        && (this->as_actual_rates_all_
+            || (this->as_actual_rates_ && this->shouldBalance(reportStepIdx)
+                && !this->willBalanceOnNextIteration(reportStepIdx)));
 
     // --network-hold-dying-nodes keeps a node whose flow died at its last converged
     // pressure for the rest of the step, and its wells flowing. Unless the solve
