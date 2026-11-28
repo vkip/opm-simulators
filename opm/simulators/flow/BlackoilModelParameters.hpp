@@ -175,6 +175,7 @@ struct NetworkNewtonLateGroupSwitch { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonLateGroupSwitchTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonActiveSetActualRates { static constexpr bool value = false; };
+struct NetworkNewtonActiveSetActualRatesAll { static constexpr bool value = false; };
 struct NetworkNewtonFixedControls { static constexpr bool value = false; };
 struct NetworkNewtonExactGroupTargets { static constexpr bool value = false; };
 template<class Scalar>
@@ -453,6 +454,8 @@ public:
     /// In the last network balance of the window, the group active set counts each
     /// free well at no less than it produces now.
     bool network_newton_active_set_actual_rates_;
+    /// The same in every network balance.
+    bool network_newton_active_set_actual_rates_all_;
 
     /// Keep each well's control through a Newton network solve, decided from its
     /// start; re-decide and solve again outside the Newton until it holds.
