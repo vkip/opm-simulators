@@ -374,6 +374,10 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::NetworkNewtonActiveSetActualRatesAll>
         ("As --network-newton-active-set-actual-rates, in every network balance: a solve that "
          "transiently stops wells (a node whose flow dies) does not take their group off its target");
+    Parameters::Register<Parameters::ActionKeepWellState>
+        ("An action (ACTIONX, PYACTION) that changes the limits of an open producer which stays "
+         "open keeps the well's rates and pressures, rather than resetting them to the new targets "
+         "(zero rates, bhp near the reservoir pressure) for the next time step");
     Parameters::Register<Parameters::NetworkNewtonFixedControls>
         ("--network-solver=newton: keep each well's control through a network solve, decided "
          "from where the solve starts, so that the Newton iterates on a smooth system; at its "
