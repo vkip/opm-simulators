@@ -59,10 +59,6 @@
 #if HAVE_MPI
 #include <opm/simulators/utils/MPISerializer.hpp>
 #include <opm/simulators/utils/PrePostTimings.hpp>
-
-#include <cstdlib>
-#include <iostream>
-#include <optional>
 #endif
 
 #if HAVE_MPI
@@ -1100,7 +1096,8 @@ evalSummary(const int                                            reportStepNum,
             const InterRegFlowMap&                               interRegFlows,
             SummaryState&                                        summaryState,
             UDQState&                                            udqState,
-            const data::ReservoirCouplingGroupRates*             rcGroupRates)
+            const data::ReservoirCouplingGroupRates*             rcGroupRates,
+            const bool                                           restartOnlyVectors)
 {
     if (collectOnIORank_.isIORank()) {
         const auto& wellData = this->collectOnIORank_.isParallel()
@@ -1143,7 +1140,7 @@ evalSummary(const int                                            reportStepNum,
         {
             PrePostTimings::Scope scope(PrePostTimings::SumEvalSummary);
             this->eclIO_->summary()
-                .eval(reportStepNum, curTime, values, summaryState);
+                .eval(reportStepNum, curTime, values, summaryState, restartOnlyVectors);
         }
 
         // Off-by-one-fun: The reportStepNum argument corresponds to the
@@ -1168,35 +1165,17 @@ evalSummary(const int                                            reportStepNum,
 #if HAVE_MPI
     if (collectOnIORank_.isParallel()) {
         PrePostTimings::Scope scope(PrePostTimings::SumEvalBcast);
-        // OPM_SUMMARY_BCAST_CHECK: also broadcast with MPI_Pack and compare.
-        static const bool check = std::getenv("OPM_SUMMARY_BCAST_CHECK") != nullptr;
-        std::optional<SummaryState> reference;
-        if (check) {
-            reference = summaryState;
-        }
         Parallel::MemBcastSerializer ser(grid_.comm());
-        ser.append(summaryState);
-        if (check) {
-            Parallel::MpiSerializer old(grid_.comm());
-            old.append(*reference);
-            // Equal values, NaN equal to NaN (operator== takes NaN as different).
-            std::size_t differ = 0;
-            std::string first;
-            const auto same = [](const double a, const double b)
-            { return (a == b) || (std::isnan(a) && std::isnan(b)); };
-            for (const auto& [key, value] : *reference) {
-                if (!summaryState.has(key) || !same(value, summaryState.get(key))) {
-                    if (differ++ == 0) {
-                        first = key;
-                    }
-                }
-            }
-            if (differ > 0 || reference->size() != summaryState.size()) {
-                std::cerr << "SUMMARY BCAST MISMATCH rank " << grid_.comm().rank()
-                          << " report step " << reportStepNum << ": " << differ
-                          << " values differ (first " << first << "), sizes "
-                          << reference->size() << " " << summaryState.size() << std::endl;
-            }
+        // Only the I/O rank writes restart files, which are what needs the
+        // connection and segment values unless a UDQ or an action uses them.
+        if (this->lazyRestartSummaryVectors_ && collectOnIORank_.isIORank()
+            && !this->eclIO_->summary().udqOrActionUsesConnectionOrSegmentValues())
+        {
+            auto sent = summaryState.withoutConnectionAndSegmentValues();
+            ser.append(sent);
+        }
+        else {
+            ser.append(summaryState);
         }
     }
 #endif
