@@ -116,6 +116,8 @@ namespace Opm {
 
         this->alternative_well_rate_init_ =
             Parameters::Get<Parameters::AlternativeWellRateInit>();
+        this->action_keep_well_state_ =
+            Parameters::Get<Parameters::ActionKeepWellState>();
         VFPProdProperties<Scalar>::setUnclippedFloDerivative(
             Parameters::Get<Parameters::VfpUnclippedFloDerivative>());
 
