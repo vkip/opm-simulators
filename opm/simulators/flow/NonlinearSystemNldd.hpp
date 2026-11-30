@@ -366,6 +366,13 @@ public:
         std::vector<SimulatorReportSingle> domain_reports(domains_.size());
 
         OPM_BEGIN_PARALLEL_TRY_CATCH()
+        struct LocalSolves
+        {
+            BlackoilWellModelNldd<TypeTag>& wells;
+            ~LocalSolves() { wells.endLocalSolves(); }
+        };
+        wellModel_.beginLocalSolves();
+        const LocalSolves local_solves{wellModel_};
         for (const int domain_index : domain_order) {
             const auto& domain = domains_[domain_index];
             SimulatorReportSingle local_report;
