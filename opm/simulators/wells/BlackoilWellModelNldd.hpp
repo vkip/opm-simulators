@@ -30,7 +30,6 @@
 
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 
-#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -114,20 +113,6 @@ public:
     void updateWellControls(const Domain& domain);
 
     void setupDomains(const std::vector<Domain>& domains);
-
-    // Sorted cells of this process perforated by wells without a subdomain.
-    std::vector<int> globalOnlyWellCells() const
-    {
-        std::vector<int> cells;
-        for (const auto& well : wellModel_.localNonshutWells()) {
-            if (this->well_domain().at(well->name()) == this->globalOnlyDomain) {
-                cells.insert(cells.end(), well->cells().begin(), well->cells().end());
-            }
-        }
-        std::ranges::sort(cells);
-        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
-        return cells;
-    }
 
     // Check if well equations are converged locally.
     ConvergenceReport getWellConvergence(const Domain& domain,
