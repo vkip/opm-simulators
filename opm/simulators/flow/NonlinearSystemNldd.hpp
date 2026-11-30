@@ -531,7 +531,9 @@ public:
         }
         // Update the number of wells for each domain
         for (const auto& [wname, domain] : wellModel_.well_domain()) {
-            domain_reports_accumulated_[domain].success.num_wells++;
+            if (domain >= 0) {
+                domain_reports_accumulated_[domain].success.num_wells++;
+            }
         }
         return domain_reports_accumulated_;
     }

@@ -40,6 +40,10 @@ template<typename Scalar, typename IndexTraits>
 class BlackoilWellModelNlddGeneric
 {
 public:
+    /// Subdomain index of the wells that are solved in the global iterations
+    /// only (wells distributed over several processes).
+    static constexpr int globalOnlyDomain = -1;
+
     std::vector<Scalar> getPrimaryVarsDomain(const int domainIdx) const;
     void setPrimaryVarsDomain(const int domainIdx, const std::vector<Scalar>& vars);
 
