@@ -97,6 +97,10 @@ assemble(const double dt,
 
     // Update cellRates_ with current contributions from wells in this domain for reservoir linearization
     wellModel_.updateCellRatesForDomain(domain.index, this->well_domain());
+    // Distributed wells have no subdomain: they keep their rates, or their
+    // pressures, in all cells of this domain while it is solved.
+    wellModel_.addGlobalOnlyWellRatesForDomain(this->well_domain(), domain.cells,
+                                               wellModel_.param().nldd_distributed_wells_fixed_pressure_);
     // Wells of other domains may perforate this domain's overlap cells. Keep
     // their current rates as fixed sources there, as for any other value
     // outside the owned cells.

@@ -67,6 +67,12 @@ findWellDomains(const std::vector<const SubDomainIndices*>& domains)
     // far.  Using the partition vector instead would be faster if we
     // need to change.
     for (const auto& wellPtr : genWellModel_.genericWells()) {
+        // The subdomain solves are not synchronised across processes, and a
+        // distributed well's equations need its processes together.
+        if (wellPtr->parallelWellInfo().communication().size() > 1) {
+            this->well_domain_[wellPtr->name()] = globalOnlyDomain;
+            continue;
+        }
         const int first_well_cell = wellPtr->cells().front();
         for (const auto& domain : domains) {
             // A well belongs to the subdomain that owns its cells, also when
@@ -104,7 +110,8 @@ logDomains() const
     DeferredLogger local_log;
     if (!this->well_domain_.empty()) {
         std::ostringstream os;
-        os << "Well name      Rank      Domain\n";
+        os << "Well name      Rank      Domain (" << globalOnlyDomain
+           << ": distributed, solved in the global iterations only)\n";
         for (const auto& [wname, domain] : this->well_domain_) {
             const std::streamsize pad =
                 19 - static_cast<std::streamsize>(wname.size());
@@ -131,6 +138,10 @@ calcLocalIndices(const std::vector<const SubDomainIndices*>& domains)
     for (const auto& well : genWellModel_.genericWells()) {
         const auto& global_cells = well->cells();
         const int domain_index = this->well_domain_.at(well->name());
+        if (domain_index == globalOnlyDomain) {
+            well_local_cells_.appendRow(global_cells.begin(), global_cells.begin());
+            continue;
+        }
         const auto& domain_cells = domains[domain_index]->cells;
         local_cells.resize(global_cells.size());
 

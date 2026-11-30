@@ -394,6 +394,7 @@ namespace Opm
         auto& perf_rates = perf_data.phase_rates;
         // Once for the well: for a distributed well this is a decision of all its processes.
         const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
+        this->assembly_allow_cf_ = allow_cf;
         // A perforation's failure is its rank's alone; the well's ranks fail together
         // before the collectives below.
         std::optional<std::string> perf_failure;
@@ -502,6 +503,49 @@ namespace Opm
         } catch( ... ) {
             OPM_DEFLOG_PROBLEM(NumericalProblem, "Error when inverting local well equations for well " + name(), deferred_logger);
         }
+    }
+
+
+
+
+    template<typename TypeTag>
+    bool
+    StandardWell<TypeTag>::
+    updateConnectionRatesAtFixedWellState(const Simulator& simulator,
+                                          WellStateType& well_state,
+                                          DeferredLogger& deferred_logger)
+    {
+        if (!this->isOperableAndSolvable() || this->wellIsStopped()) {
+            return false;
+        }
+        auto& ws = well_state.well(this->index_of_well_);
+        // calculateSinglePerf() accumulates the energy rate of the assembly.
+        [[maybe_unused]] const Scalar energy_rate = has_energy ? ws.energy_rate : Scalar{0};
+        std::vector<RateVector> connectionRates = this->connectionRates_;
+        try {
+            for (int perf = 0; perf < this->number_of_local_perforations_; ++perf) {
+                std::vector<EvalWell> cq_s(this->num_conservation_quantities_, 0.0);
+                EvalWell water_flux_s{0.0};
+                EvalWell cq_s_zfrac_effective{0.0};
+                calculateSinglePerf(simulator, perf, well_state, connectionRates,
+                                    this->assembly_allow_cf_, cq_s, water_flux_s,
+                                    cq_s_zfrac_effective, deferred_logger);
+                for (int componentIdx = 0; componentIdx < this->num_conservation_quantities_; ++componentIdx) {
+                    connectionRates[perf][componentIdx] =
+                        Base::restrictEval(cq_s[componentIdx] * this->well_efficiency_factor_);
+                }
+            }
+        } catch (const NumericalProblem&) {
+            if constexpr (has_energy) {
+                ws.energy_rate = energy_rate;
+            }
+            return false;
+        }
+        if constexpr (has_energy) {
+            ws.energy_rate = energy_rate;
+        }
+        this->connectionRates_ = std::move(connectionRates);
+        return true;
     }
 
 
