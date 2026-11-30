@@ -22,6 +22,7 @@
 #include <opm/simulators/utils/ParallelNLDDPartitioningZoltan.hpp>
 
 #include <opm/simulators/utils/compressPartition.hpp>
+#include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/utils/ParallelCommunication.hpp>
 
 #include <opm/common/ErrorMacros.hpp>
@@ -39,7 +40,9 @@
 #include <array>
 #include <cstddef>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -593,21 +596,24 @@ Opm::ParallelNLDDPartitioningZoltan::partitionElements(const ZoltanParamMap& par
         }
     }
 
-    auto graph = VertexGraph {
-        this->comm_.rank(), this->numElements_,
-        this->conns_, vertexId, reachableVertexGroups, this->globalCell_
-    };
+    // A failure on some processes must not leave the others waiting in the
+    // collective calls of the partitioner.
+    auto graph = std::optional<VertexGraph>{};
+    OPM_BEGIN_PARALLEL_TRY_CATCH()
+    graph.emplace(this->comm_.rank(), this->numElements_,
+                  this->conns_, vertexId, reachableVertexGroups, this->globalCell_);
+    OPM_END_PARALLEL_TRY_CATCH(std::string { "NLDD subdomain graph: " }, this->comm_)
 
     const auto partsForReachableCells = Partitioner {
         this->comm_, params
-    }(static_cast<void*>(&graph), graph.numVertices());
+    }(static_cast<void*>(&*graph), graph->numVertices());
 
     // Map reachable cells back to full cell numbering.
     auto parts = std::vector<int>(this->numElements_, -1);
     for (auto elm = 0*this->numElements_; elm < this->numElements_; ++elm) {
         if (const auto reachableElmIx = vertexId[elm]; reachableElmIx >= 0) {
             // Get the final vertex ID after merging and renumbering
-            const auto finalVertexId = graph.getFinalVertexID(reachableElmIx);
+            const auto finalVertexId = graph->getFinalVertexID(reachableElmIx);
             parts[elm] = partsForReachableCells[finalVertexId];
         }
     }
