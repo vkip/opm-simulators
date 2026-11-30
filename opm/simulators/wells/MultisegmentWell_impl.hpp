@@ -1935,6 +1935,61 @@ namespace Opm
 
 
     template<typename TypeTag>
+    bool
+    MultisegmentWell<TypeTag>::
+    updateConnectionRatesAtFixedWellState(const Simulator& simulator,
+                                          WellStateType& /*well_state*/,
+                                          DeferredLogger& deferred_logger)
+    {
+        // The energy connection rates come with the assembly of the energy equation.
+        if constexpr (has_energy) {
+            return false;
+        } else {
+            if (!this->isOperableAndSolvable() || this->wellIsStopped()) {
+                return false;
+            }
+            // Segment pressures and fractions, and the segment fluid properties
+            // and pressure differences of the last assembly, stay as they are.
+            auto connectionRates = this->connectionRates_;
+            try {
+                for (int seg = 0; seg < this->numberOfSegments(); ++seg) {
+                    const EvalWell seg_pressure = this->primary_variables_.getSegmentPressure(seg);
+                    for (const int perf : this->segments_.perforations()[seg]) {
+                        const int local_perf_index = this->parallel_well_info_.activePerfToLocalPerf(perf);
+                        if (local_perf_index < 0) {
+                            continue;
+                        }
+                        const int cell_idx = this->well_cells_[local_perf_index];
+                        const auto& int_quants = simulator.model().intensiveQuantities(cell_idx, /*timeIdx=*/ 0);
+                        std::vector<EvalWell> mob(this->num_conservation_quantities_, 0.0);
+                        getMobility(simulator, local_perf_index, mob, deferred_logger);
+                        EvalWell trans_mult(0.0);
+                        getTransMult(trans_mult, simulator, cell_idx);
+                        const auto& wellstate_nupcol = simulator.problem().wellModel().nupcolWellState().well(this->index_of_well_);
+                        std::vector<EvalWell> Tw(this->num_conservation_quantities_, this->well_index_[local_perf_index] * trans_mult);
+                        this->getTw(Tw, local_perf_index, int_quants, trans_mult, wellstate_nupcol);
+                        std::vector<EvalWell> cq_s(this->num_conservation_quantities_, 0.0);
+                        EvalWell perf_press;
+                        PerforationRates<Scalar> perfRates;
+                        computePerfRate(int_quants, mob, Tw, seg, perf, seg_pressure,
+                                        this->assembly_allow_cf_, cq_s, perf_press, perfRates, deferred_logger);
+                        for (int comp_idx = 0; comp_idx < this->num_conservation_quantities_; ++comp_idx) {
+                            connectionRates[local_perf_index][comp_idx] =
+                                Base::restrictEval(cq_s[comp_idx] * this->well_efficiency_factor_);
+                        }
+                    }
+                }
+            } catch (const NumericalProblem&) {
+                return false;
+            }
+            this->connectionRates_ = std::move(connectionRates);
+            return true;
+        }
+    }
+
+
+
+    template<typename TypeTag>
     void
     MultisegmentWell<TypeTag>::
     assembleWellEqWithoutIteration(const Simulator& simulator,
@@ -1971,6 +2026,7 @@ namespace Opm
         // but for the top segment, the pressure equation will be the well control equation, and the other three will be the same.
 
         const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
+        this->assembly_allow_cf_ = allow_cf;
 
         const int nseg = this->numberOfSegments();
 
