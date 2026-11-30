@@ -28,6 +28,20 @@ summary_bin="$3"
 parent_deck="$4"
 sector_deck="$5"
 
+# The same with the sequential temperature model (TEMP) instead of THERMAL,
+# but for the 30-day steps: the record they need does not depend on the
+# energy model, and the error of long steps is larger for TEMP's splitting.
+long_steps=1
+if [[ "${6:-}" == "TEMP" ]]; then
+    long_steps=0
+    mkdir -p temp_decks
+    for deck in "$parent_deck" "$sector_deck"; do
+        sed 's/^THERMAL$/TEMP/' "$deck" > "temp_decks/$(basename "$deck")"
+    done
+    parent_deck="$(pwd)/temp_decks/$(basename "$parent_deck")"
+    sector_deck="$(pwd)/temp_decks/$(basename "$sector_deck")"
+fi
+
 parent_base="$(basename "$parent_deck" .DATA)"
 sector_base="$(basename "$sector_deck" .DATA)"
 keys="BTEMP:6,5,3 BTEMP:7,5,3 BTEMP:10,5,3"
@@ -53,7 +67,9 @@ run_sector() {
 }
 
 run_sector dump "${parent_base}.FLUX"
-run_sector long "${parent_base}.FLUX" 30
+if (( long_steps )); then
+    run_sector long "${parent_base}.FLUX" 30
+fi
 
 # make_flux needs the region as a FLUXNUM file: I 6-15 of 20, every row.
 {
@@ -104,10 +120,14 @@ worst() {
 
 dump_worst="$(worst "dump/${sector_base}")"
 made_worst="$(worst "made/${sector_base}")"
-long_worst="$(worst "long/${sector_base}")"
+long_worst=0
+long_report="not run with 30-day steps"
+if (( long_steps )); then
+    long_worst="$(worst "long/${sector_base}")"
+    long_report="${long_worst} C (DUMPFLUX, 30-day steps)"
+fi
 echo "check-flux-thermal-boundary: boundary cell cooled ${cooling} C in the parent;" \
-     "sector off by ${dump_worst} C (DUMPFLUX), ${made_worst} C (make_flux)," \
-     "${long_worst} C (DUMPFLUX, 30-day steps)"
+     "sector off by ${dump_worst} C (DUMPFLUX), ${made_worst} C (make_flux), ${long_report}"
 
 awk -v got="$dump_worst" 'BEGIN { exit !(got >= 0 && got < 0.05) }' || {
     echo "check-flux-thermal-boundary: from the DUMPFLUX file the sector's block temperatures" \

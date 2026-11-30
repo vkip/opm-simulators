@@ -790,12 +790,14 @@ protected:
                 }
             }
 
-            // Conductive flux to the exterior temperature
+            // Conductive flux to the exterior temperature. The boundary half
+            // transmissibility is the whole face's, so unlike the per-area
+            // fluxes above it is not scaled by the face area.
             const Scalar alpha = problem.eclTransmissibilities().thermalHalfTransBoundary(globI, bcdata.boundaryFaceIndex);
             const auto& lambda = intQuantsIn.totalThermalConductivity();
             if (alpha > 0.0 && lambda > 0.0) {
                 const Evaluation deltaT = getValue(exFs.temperature(/*phaseIdx*/ 0)) - fsIn.temperature(/*phaseIdx*/ 0);
-                energyFlux += deltaT * lambda * (-alpha) * bcdata.faceArea;
+                energyFlux += deltaT * lambda * (-alpha);
             }
 
             energyFlux *= scalingFactor_;
