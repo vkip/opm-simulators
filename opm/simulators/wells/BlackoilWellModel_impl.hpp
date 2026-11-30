@@ -1830,8 +1830,7 @@ namespace Opm {
     void
     BlackoilWellModel<TypeTag>::
     addGlobalOnlyWellRatesForDomain(const std::map<std::string, int>& well_domain_map,
-                                    const std::vector<int>& domain_cells,
-                                    const bool fixed_well_pressure)
+                                    const std::vector<int>& domain_cells)
     {
         const auto in_domain = [&domain_cells](const int cell)
         {
@@ -1844,9 +1843,8 @@ namespace Opm {
                 || std::ranges::none_of(well->cells(), in_domain)) {
                 continue;
             }
-            if (fixed_well_pressure
-                && well->updateConnectionRatesAtFixedWellState(simulator_, this->wellState(),
-                                                               deferred_logger)) {
+            if (well->updateConnectionRatesAtFixedWellState(simulator_, this->wellState(),
+                                                            deferred_logger)) {
                 well->addCellRates(cellRates_, in_domain);
             } else {
                 well->addConstantCellRates(cellRates_, in_domain);
