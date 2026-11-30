@@ -103,9 +103,17 @@ void registerFlowProblemParameters()
         ("Thermal runs: conduct heat into rock outside the model, through a 1D "
          "column behind every boundary face of the grid in these directions, comma "
          "separated: X-, X+, Y-, Y+, Z-, Z+ (Z- is the top where depth grows with "
-         "K). A face with a BCCON condition conducts while BCPROP keeps it closed "
-         "to flow (NONE); faces with USEFLUX data are left to "
-         "--flux-boundary-temperature. Empty for none");
+         "K), on the outermost active cell of each grid line. A face with a BCCON "
+         "condition conducts while BCPROP keeps it closed to flow (NONE); faces "
+         "with USEFLUX data are left to --flux-boundary-temperature, and in a "
+         "USEFLUX run faces where the sector meets the parent through a "
+         "non-neighbour connection, such as a fault with throw, get none. Fully "
+         "implicit (THERMAL) and sequential (TEMP) thermal runs. Empty for none");
+    Parameters::Register<Parameters::HeatLossInteriorFaces>
+        ("Give heat-loss columns also to boundary faces towards inactive cells "
+         "inside the grid, such as either side of a layer removed by MINPV or "
+         "PINCH. By default only the outermost active cell on each grid line, in "
+         "each direction of --heat-loss-faces, gets one");
     Parameters::Register<Parameters::HeatLossColumnCells>
         ("Number of cells in each heat-loss column");
     Parameters::Register<Parameters::HeatLossColumnGrowth<Scalar>>
