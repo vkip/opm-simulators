@@ -1276,7 +1276,7 @@ public:
                 temperature = fluxStep.temperature[fluxFaceIndex];
             }
             if (this->fluxBoundaryTemperatureMode_ == FluxBoundaryTemperatureMode::Column) {
-                if (const int column = this->heatLossColumn_(globalDofIdx, fluxFace.direction); column >= 0) {
+                if (const int column = this->fluxFaceColumn_(globalDofIdx, fluxFace); column >= 0) {
                     temperature = this->heatLossColumns_->exteriorTemperature(column);
                 }
             }
@@ -1894,7 +1894,8 @@ private:
         const auto onFaceEnd = [&](const auto& face, const auto& exFs)
         {
             if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
-                if (face.thermalTransmissibility > 0.0) {
+                // Unless a heat-loss column conducts across the face's side.
+                if ((face.thermalTransmissibility > 0.0) && (this->fluxFaceColumn_(globalDofIdx, face) < 0)) {
                     energyRate += intQuants.totalThermalConductivity() * face.thermalTransmissibility
                         * (exFs.temperature(0) - fsIn.temperature(0));
                 }
@@ -2071,7 +2072,8 @@ public:
         const auto& allFaces = this->fluxBoundary_->faces();
         const auto addConduction = [&](const FluxBoundary::Face& face, const Scalar exteriorTemperature)
         {
-            if (face.thermalTransmissibility > 0.0) {
+            // Unless a heat-loss column conducts across the face's side.
+            if ((face.thermalTransmissibility > 0.0) && (this->fluxFaceColumn_(globalDofIdx, face) < 0)) {
                 terms.thermalTransmissibility += face.thermalTransmissibility;
                 terms.thermalTransmissibilityTimesTemperature +=
                     face.thermalTransmissibility * exteriorTemperature;
@@ -3186,7 +3188,8 @@ protected:
     // HeatLossColumns. A column sits behind every boundary face in the
     // directions of --heat-loss-faces that has neither a BCCON condition nor
     // USEFLUX data, and, with --flux-boundary-temperature=column, behind every
-    // USEFLUX pressure-mode face. Each step, the columns are eliminated into a
+    // side of a cell that a USEFLUX pressure-mode file has faces on,
+    // non-neighbour connections included. Each step, the columns are eliminated into a
     // conductance and an exterior temperature per face, imposed through the
     // face's boundary thermal half-transmissibility and the exterior fluid
     // state; at the end of the step each column takes the heat the flow
@@ -3207,6 +3210,7 @@ protected:
         Scalar area = 0.0;        //!< [m2]
         bool flux = false;        //!< A USEFLUX face.
         bool interior = true;     //!< Owned by this rank.
+        bool fluxSide = false;    //!< On a side the USEFLUX file has faces on.
     };
 
     FluxBoundaryTemperatureMode fluxBoundaryTemperatureMode_ = FluxBoundaryTemperatureMode::Parent;
@@ -3227,6 +3231,17 @@ protected:
         }
         const auto& index = this->heatLossColumnIndex_(dir);
         return (cell < index.size()) ? index[cell] - 1 : -1;
+    }
+
+    //! \brief The column in use behind the side of its cell that a USEFLUX
+    //!        face lies on, a non-neighbour connection's included, or -1.
+    int fluxFaceColumn_(const unsigned cell, const FluxBoundary::Face& face) const
+    {
+        if (this->heatLossFaces_.empty() || !this->fluxBoundary_) {
+            return -1;
+        }
+        const int column = this->heatLossColumn_(cell, this->fluxBoundary_->side(face));
+        return ((column >= 0) && this->heatLossActive_[column]) ? column : -1;
     }
 
     bool heatLossColumnFace_(const unsigned cell, const FaceDir::DirEnum dir) const override
@@ -3327,7 +3342,8 @@ protected:
             // active cell on every grid line in that direction, over all ranks.
             // Only that cell's face gets a column unless --heat-loss-interior-faces:
             // a face towards an inactive cell inside the grid, such as either
-            // side of a layer MINPV or PINCH removed, has reservoir close beyond.
+            // side of a layer MINPV removed without PINCH, has reservoir close
+            // beyond.
             const auto& dims = vanguard.cartesianDimensions();
             const bool interiorFaces = Parameters::Get<Parameters::HeatLossInteriorFaces>();
             const auto cellIjk = [&vanguard](const unsigned elemIdx)
@@ -3367,33 +3383,22 @@ protected:
             }
 
             // The sides on which a USEFLUX sector meets its parent through a
-            // non-neighbour connection, such as a fault with throw. The FLUX
-            // file conducts heat across those connections, and their faces in
-            // this grid, which it holds no data for, would otherwise get
-            // columns conducting the same heat a second time.
+            // non-neighbour connection, such as a fault with throw, the side
+            // being the one the FLUX file shares the cell's own conduction
+            // over (FluxBoundary::side()). With --flux-boundary-temperature=column
+            // the side gets a column all the same, through the cell's own face
+            // there, and the connections on it take their exterior temperature
+            // from it and conduct no heat of their own. Otherwise the FLUX file
+            // conducts across them, and a column would conduct the same heat
+            // a second time.
             typename FlowProblemType::template BCData<char> fluxNncSide;
             if (this->fluxBoundary_ && (fluxData != nullptr)) {
                 fluxNncSide.resize(numElems, 0);
-                const int nx = fluxData->header.parentNx;
-                const int ny = fluxData->header.parentNy;
-                const auto parentIjk = [nx, ny](const int cell)
-                { return std::array<int, 3>{cell % nx, (cell / nx) % ny, cell / (nx * ny)}; };
                 for (const auto& face : this->fluxBoundary_->faces()) {
-                    if (!face.isNnc || (face.interiorActiveCell < 0) || (face.exteriorGlobalCell < 0)) {
-                        continue;
-                    }
-                    const auto in = parentIjk(face.interiorGlobalCell);
-                    const auto ex = parentIjk(face.exteriorGlobalCell);
-                    const auto mark = [&fluxNncSide, &face](const FaceDir::DirEnum side)
-                    { fluxNncSide(side)[face.interiorActiveCell] = 1; };
-                    if (ex[0] != in[0]) {
-                        mark(ex[0] > in[0] ? FaceDir::XPlus : FaceDir::XMinus);
-                    }
-                    if (ex[1] != in[1]) {
-                        mark(ex[1] > in[1] ? FaceDir::YPlus : FaceDir::YMinus);
-                    }
-                    if ((ex[0] == in[0]) && (ex[1] == in[1]) && (ex[2] != in[2])) {
-                        mark(ex[2] > in[2] ? FaceDir::ZPlus : FaceDir::ZMinus);
+                    if (face.isNnc && (face.interiorActiveCell >= 0)) {
+                        if (const auto side = this->fluxBoundary_->side(face); side != FaceDir::Unknown) {
+                            fluxNncSide(side)[face.interiorActiveCell] = 1;
+                        }
                     }
                 }
             }
@@ -3421,18 +3426,19 @@ protected:
                     if (flux && deckBc) {
                         continue;
                     }
-                    if (flux ? !fluxColumns : (std::find(dirs.begin(), dirs.end(), dir) == dirs.end())) {
-                        continue;
-                    }
                     const bool interior = elem.partitionType() == Dune::InteriorEntity;
-                    // On a side where the sector meets its parent through an
-                    // NNC, the FLUX file conducts the heat, whatever kind of
-                    // face this one is.
-                    if (!fluxNncSide.data[0].empty() && fluxNncSide(dir)[elemIdx]) {
-                        leftAtFluxNnc += interior;
-                        continue;
+                    const bool nncSide = !fluxNncSide.data[0].empty() && fluxNncSide(dir)[elemIdx];
+                    const bool fluxSide = fluxColumns && (flux || nncSide);
+                    if (!fluxSide) {
+                        if (flux || (std::find(dirs.begin(), dirs.end(), dir) == dirs.end())) {
+                            continue;
+                        }
+                        if (nncSide) {
+                            leftAtFluxNnc += interior;
+                            continue;
+                        }
                     }
-                    if (!flux && !interiorFaces) {
+                    if (!fluxSide && !interiorFaces) {
                         const auto ijk = cellIjk(elemIdx);
                         const int dirIdx = FaceDir::ToIntersectionIndex(dir);
                         if (ijk[dirIdx / 2] != outermost[dirIdx][lineOf(ijk, dirIdx / 2)]) {
@@ -3446,7 +3452,7 @@ protected:
                     }
                     this->heatLossFaces_.push_back({elemIdx, thisOrdinal, dir, pos->second,
                                                     static_cast<Scalar>(is.geometry().volume()), flux,
-                                                    elem.partitionType() == Dune::InteriorEntity});
+                                                    interior, fluxSide});
                     this->heatLossColumnIndex_(dir)[elemIdx] = static_cast<int>(this->heatLossFaces_.size());
                 }
             }
@@ -3454,7 +3460,7 @@ protected:
             std::array<std::size_t, 7> counts{};   // per direction, then USEFLUX faces
             for (const auto& face : this->heatLossFaces_) {
                 if (face.interior) {
-                    ++counts[face.flux ? 6 : FaceDir::ToIntersectionIndex(face.dir)];
+                    ++counts[face.fluxSide ? 6 : FaceDir::ToIntersectionIndex(face.dir)];
                 }
             }
             comm.sum(counts.data(), counts.size());

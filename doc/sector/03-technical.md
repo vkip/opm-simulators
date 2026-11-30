@@ -577,11 +577,12 @@ make_flux builds the same file from the parent's output:
     faces: `parent` takes the file's `FLXTEMP` (the boundary cell's initial
     temperature where the file has none), `initial` always the boundary
     cell's initial temperature, and `column` a heat-loss column behind each
-    face: conduction into rock at rest outside the sector, see
+    side of a boundary cell with faces, NNC faces included: conduction into
+    rock at rest outside the sector, see
     [heat-loss columns](../heat-loss-columns.md). The columns suit faces
     across which little fluid flows; where the sector's cold water flows out
-    and cools the rock beyond, they leave that rock too warm. NNC faces and
-    flux-mode files keep the parent's temperature.
+    and cools the rock beyond, they leave that rock too warm. Flux-mode
+    files keep the parent's temperature.
 
 `--flux-boundary-temperature-warning` (default 5 K)
 :   Warn when a boundary cell whose exterior temperature is not the

@@ -20,8 +20,10 @@ set -euo pipefail
 # Which faces get one: with a layer of the reservoir made inactive, only the
 # outermost active cells' faces, unless asked for the faces towards the
 # inactive layer too; and in a sector meeting its parent across a fault
-# thrown a full layer, none on the sides where it meets the parent through
-# non-neighbour connections, across which the FLUX file conducts.
+# thrown a full layer, with columns for its USEFLUX faces, one on each side of
+# a boundary cell the FLUX file has faces on, the sides of its non-neighbour
+# connections included, and from --heat-loss-faces none on those sides, across
+# which the FLUX file conducts.
 #
 # With TEMP as the last argument, all of it with the sequential temperature
 # model instead of THERMAL, in 2-day steps: TEMP's splitting error in 30-day
@@ -134,14 +136,28 @@ expect_log "inactive_outer/${columns_base}.PRT" "Heat-loss columns behind 400 bo
 expect_log "inactive_outer/${columns_base}.PRT" "400 faces towards inactive cells inside the grid left without"
 expect_log "inactive_all/${columns_base}.PRT" "Heat-loss columns behind 800 boundary faces (Z-: 400, Z+: 400)"
 
-# Faces: a sector meeting its parent across a fault with throw.
+# Faces: a sector meeting its parent across a fault with throw, where every
+# boundary cell has a face of the FLUX file's on its own face, to its
+# Cartesian neighbour, besides the non-neighbour connection to the cell it
+# touches. With the parent's (4,1,4) inactive, (3,1,4) meets the parent
+# through its connection alone.
 fault_parent_base="$(basename "$fault_parent_deck" .DATA)"
 fault_sector_base="$(basename "$fault_sector_deck" .DATA)"
 run fault_parent "$fault_parent_deck" ""
 run fault_sector "$fault_sector_deck" "fault_parent/${fault_parent_base}.FLUX" \
     --heat-loss-faces=X-,X+ --flux-boundary-temperature=column
-expect_log "fault_sector/${fault_sector_base}.PRT" "Heat-loss columns behind 5 boundary faces (X-: 4, USEFLUX faces: 1)"
-expect_log "fault_sector/${fault_sector_base}.PRT" "3 faces where the sector meets its parent through a non-neighbour connection left without"
+expect_log "fault_sector/${fault_sector_base}.PRT" "Heat-loss columns behind 8 boundary faces (X-: 4, USEFLUX faces: 4)"
+mkdir -p fault_inactive
+sed "s/^PROPS$/EQUALS\n 'ACTNUM' 0 4 4 1 1 4 4 \/\n\/\nPROPS/" "$fault_parent_deck" \
+    > "fault_inactive/${fault_parent_base}.DATA"
+run fault_inactive_parent "fault_inactive/${fault_parent_base}.DATA" ""
+run fault_inactive_column "$fault_sector_deck" "fault_inactive_parent/${fault_parent_base}.FLUX" \
+    --heat-loss-faces=X-,X+ --flux-boundary-temperature=column
+expect_log "fault_inactive_column/${fault_sector_base}.PRT" "Heat-loss columns behind 8 boundary faces (X-: 4, USEFLUX faces: 4)"
+run fault_inactive_faces "$fault_sector_deck" "fault_inactive_parent/${fault_parent_base}.FLUX" \
+    --heat-loss-faces=X-,X+
+expect_log "fault_inactive_faces/${fault_sector_base}.PRT" "Heat-loss columns behind 4 boundary faces (X-: 4)"
+expect_log "fault_inactive_faces/${fault_sector_base}.PRT" "1 faces where the sector meets its parent through a non-neighbour connection left without"
 
 echo "check-heat-loss-columns: vertical, columns ${columns_worst} C and no columns ${adiabatic_worst} C" \
      "off the explicit layers; lateral, columns ${column_worst} C and initial exterior" \
