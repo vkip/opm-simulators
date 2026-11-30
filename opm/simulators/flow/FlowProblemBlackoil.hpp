@@ -2214,6 +2214,53 @@ private:
     }
 
 public:
+    //! \brief A heat-loss column as seen from outside the model, for mechanics
+    //!        on a grid that reaches beyond it: where its face is and which
+    //!        way it points, and its temperature change from the initial one
+    //!        along it.
+    struct HeatLossColumnProfile
+    {
+        unsigned cell = 0;                  //!< The boundary cell, on this rank.
+        std::array<double, 3> centre{};     //!< Of the face [m].
+        std::array<double, 3> normal{};     //!< Unit, out of the model.
+        double area = 0.0;                  //!< Of the face [m2].
+        std::vector<double> distance;       //!< Of the column's cell centres from the face, then its end [m].
+        std::vector<double> deltaT;         //!< At those distances, zero at the end [K].
+    };
+
+    //! \brief The heat-loss columns behind the faces of this rank's interior
+    //!        cells, once the run has set them up; empty without columns.
+    std::vector<HeatLossColumnProfile> heatLossColumnProfiles() const
+    {
+        std::vector<HeatLossColumnProfile> profiles;
+        if (!this->heatLossColumns_ || !this->heatLossColumnsBuilt_) {
+            return profiles;
+        }
+        for (std::size_t column = 0; column < this->heatLossFaces_.size(); ++column) {
+            const auto& face = this->heatLossFaces_[column];
+            if (!face.interior) {
+                continue;
+            }
+            auto& profile = profiles.emplace_back();
+            profile.cell = face.cell;
+            profile.centre = face.centre;
+            profile.normal = face.normal;
+            profile.area = face.area;
+            profile.distance = this->heatLossColumns_->cellCentres(column);
+            const auto initial = this->heatLossColumns_->column(column).initialTemperature;
+            for (const double t : this->heatLossColumns_->cellTemperatures(column)) {
+                profile.deltaT.push_back(t - initial);
+            }
+            profile.distance.push_back(this->heatLossColumns_->column(column).length);
+            profile.deltaT.push_back(0.0);
+        }
+        return profiles;
+    }
+
+    //! \brief Changes whenever the columns' temperatures do, at the end of a
+    //!        time step.
+    std::size_t heatLossColumnsRevision() const
+    { return this->heatLossColumnsRevision_; }
 
     //!\brief Read simulator solution state from the outputmodule (used with restart)
     //! \param restart_step Step to read at
@@ -3212,6 +3259,8 @@ protected:
         bool interior = true;     //!< Owned by this rank.
         bool fluxSide = false;    //!< On a side the USEFLUX file has faces on.
         Scalar depth = 0.0;       //!< Of the face's centre [m].
+        std::array<double, 3> centre{};   //!< Of the face [m].
+        std::array<double, 3> normal{};   //!< Unit, out of the model.
     };
 
     FluxBoundaryTemperatureMode fluxBoundaryTemperatureMode_ = FluxBoundaryTemperatureMode::Parent;
@@ -3224,6 +3273,7 @@ protected:
     Scalar heatLossReportedHeat_ = 0.0;            //!< Cumulative heat at the last report [J].
     bool heatLossColumnsBuilt_ = false;
     bool heatLossAdvection_ = false;               //!< Fluid flows through the USEFLUX side columns.
+    std::size_t heatLossColumnsRevision_ = 0;      //!< Counts the steps the columns took.
 
     //! \brief The column behind a boundary face, or -1.
     int heatLossColumn_(const unsigned cell, const FaceDir::DirEnum dir) const
@@ -3457,10 +3507,14 @@ protected:
                     if ((pos == halfTrans.end()) || !(pos->second > 0.0)) {
                         continue;
                     }
+                    const auto centre = is.geometry().center();
+                    const auto normal = is.centerUnitOuterNormal();
                     this->heatLossFaces_.push_back({elemIdx, thisOrdinal, dir, pos->second,
                                                     static_cast<Scalar>(is.geometry().volume()), flux,
                                                     interior, fluxSide,
-                                                    static_cast<Scalar>(is.geometry().center()[dimWorld - 1])});
+                                                    static_cast<Scalar>(centre[dimWorld - 1]),
+                                                    {centre[0], centre[1], centre[2]},
+                                                    {normal[0], normal[1], normal[2]}});
                     this->heatLossColumnIndex_(dir)[elemIdx] = static_cast<int>(this->heatLossFaces_.size());
                 }
             }
@@ -3763,6 +3817,7 @@ protected:
                 this->heatLossColumns_->finishStep(column, dt, rate);
                 this->heatLossLastRate_[column] = rate;
             }
+            ++this->heatLossColumnsRevision_;
         }
     }
 
