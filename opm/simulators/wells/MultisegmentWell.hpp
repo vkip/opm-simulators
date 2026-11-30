@@ -29,7 +29,9 @@
 #include <opm/simulators/wells/MultisegmentWellEval.hpp>
 
 #include <limits>
+#include <optional>
 #include <string_view>
+#include <vector>
 
 namespace Opm {
 
@@ -210,6 +212,15 @@ namespace Opm {
                                                    WellStateType& well_state,
                                                    DeferredLogger& deferred_logger) override;
 
+        bool supportsRankLocalSolve() const override
+        {
+            return !has_energy && !has_brine;
+        }
+
+        void beginRankLocalSolve(const WellStateType& well_state) override;
+
+        void endRankLocalSolve(const Simulator& simulator, WellStateType& well_state) override;
+
         void addBCDMatrix(std::vector<typename Base::BMatrix>& b_matrices,
                           std::vector<typename Base::CMatrix>& c_matrices,
                           std::vector<typename Base::DMatrix>& d_matrices,
@@ -235,6 +246,12 @@ namespace Opm {
         // Whether the last assembly allowed crossflow (it is a decision over
         // all the well's processes).
         bool assembly_allow_cf_{true};
+        // Primary variables at the last assembly over several processes, around which
+        // the other processes' part enters a rank-local solve.
+        std::vector<Scalar> remote_w0_;
+        // State to return to after a rank-local solve.
+        std::optional<SingleWellState<Scalar, IndexTraits>> rank_local_ws_;
+        std::vector<Scalar> rank_local_pv_;
 
         // the initial amount of fluids in each segment under surface condition
         std::vector<std::vector<Scalar> > segment_fluid_initial_;
