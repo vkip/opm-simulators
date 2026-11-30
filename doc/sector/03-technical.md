@@ -284,7 +284,9 @@ with these ingredients:
 * **Energy.** In thermal runs, fluid flowing into the sector carries the
   enthalpy of the exterior state at the recorded temperature, `FLXTEMP`, and
   heat is conducted across the face between that temperature and the
-  interior cell's through the parent's thermal transmissibility, `FLXTHTR`.
+  interior cell's through the parent's thermal transmissibility, `FLXTHTR`,
+  whether or not anything flows across it: the parent's is geometric, and a
+  fault sealed to flow conducts heat all the same.
   A file without `FLXTHTR`, from make_flux or from a parent without energy,
   gets one from the boundary cell: each side of the cell conducts through its
   own half-cell in series with a mirror image of it, which is exact for equal

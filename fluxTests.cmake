@@ -581,6 +581,35 @@ if (BUILD_FLOW)
         -p "bash ${PROJECT_SOURCE_DIR}/tests/check-flux-thermal-boundary.sh ${PROJECT_BINARY_DIR}/bin/flow_blackoil_temp ${PROJECT_BINARY_DIR}/bin/make_flux ${OPM_SUMMARY_BIN} ${PROJECT_SOURCE_DIR}/tests/data/sector/THERMAL_DUMPFLUX_PRESSURE_2D.DATA ${PROJECT_SOURCE_DIR}/tests/data/sector/THERMAL_USEFLUX_PRESSURE_2D.DATA TEMP"
     )
 
+    # A thermal sector meeting its parent across a fault with throw, one of
+    # whose non-neighbour connections is sealed to flow but conducts heat.
+    set(_flux_thermal_fault_result_path ${PROJECT_BINARY_DIR}/tests/results/flux/flow_energy+flux_thermal_fault_smoke)
+    opm_add_test(flux_thermal_fault_smoke
+      EXE_TARGET
+        flow_energy
+      DEPENDS
+        make_flux
+      DRIVER_ARGS
+        -i ${PROJECT_SOURCE_DIR}/tests/data/sector
+        -r ${_flux_thermal_fault_result_path}
+        -f THERMAL_FAULT_DUMPFLUX_2D
+        -p "bash ${PROJECT_SOURCE_DIR}/tests/check-flux-thermal-fault.sh ${PROJECT_BINARY_DIR}/bin/flow_energy ${PROJECT_BINARY_DIR}/bin/make_flux ${OPM_SUMMARY_BIN} ${PROJECT_SOURCE_DIR}/tests/data/sector/THERMAL_FAULT_DUMPFLUX_2D.DATA ${PROJECT_SOURCE_DIR}/tests/data/sector/THERMAL_FAULT_USEFLUX_2D.DATA"
+    )
+
+    # The same with the sequential temperature model (TEMP).
+    set(_flux_temp_fault_result_path ${PROJECT_BINARY_DIR}/tests/results/flux/flow_blackoil_temp+flux_temp_fault_smoke)
+    opm_add_test(flux_temp_fault_smoke
+      EXE_TARGET
+        flow_energy
+      DEPENDS
+        make_flux flow_blackoil_temp
+      DRIVER_ARGS
+        -i ${PROJECT_SOURCE_DIR}/tests/data/sector
+        -r ${_flux_temp_fault_result_path}
+        -f THERMAL_FAULT_DUMPFLUX_2D
+        -p "bash ${PROJECT_SOURCE_DIR}/tests/check-flux-thermal-fault.sh ${PROJECT_BINARY_DIR}/bin/flow_blackoil_temp ${PROJECT_BINARY_DIR}/bin/make_flux ${OPM_SUMMARY_BIN} ${PROJECT_SOURCE_DIR}/tests/data/sector/THERMAL_FAULT_DUMPFLUX_2D.DATA ${PROJECT_SOURCE_DIR}/tests/data/sector/THERMAL_FAULT_USEFLUX_2D.DATA TEMP"
+    )
+
     # A consumer must give the same answer however many ranks it runs on.
     # The NNC sector is used because it exercises both kinds of boundary
     # face, the axis-aligned ones and the one that arrives as a source term.
