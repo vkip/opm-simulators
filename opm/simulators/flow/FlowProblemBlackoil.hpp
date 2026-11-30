@@ -1887,7 +1887,7 @@ private:
     //!   onPhase(phaseIdx, q, inflow, exFs) gets the reservoir volume rate q
     //!   into the cell, positive inflow, with the derivatives of the cell's
     //!   state. onFaceBegin and onFaceEnd get each face and its exterior fluid
-    //!   state.
+    //!   state; a face that carries no flow but conducts heat gets just those.
     template <class OnFaceBegin, class OnPhase, class OnFaceEnd>
     void forEachFluxNncPressurePhase_(const unsigned globalDofIdx,
                                       const unsigned timeIdx,
@@ -1921,14 +1921,25 @@ private:
                 continue;
             }
 
+            // A connection nothing flows through may still conduct heat: the
+            // parent's thermal transmissibility is geometric, untouched by
+            // the multipliers that seal a fault to flow.
             const auto& face = allFaces[faceIndex];
-            if (!std::isfinite(face.transmissibility) || !(face.transmissibility > 0.0)) {
+            const bool flows = std::isfinite(face.transmissibility) && (face.transmissibility > 0.0);
+            constexpr bool conducts = (energyModuleType == EnergyModules::FullyImplicitThermal)
+                || (energyModuleType == EnergyModules::SequentialImplicitThermal);
+            if (!flows && !(conducts && (face.thermalTransmissibility > 0.0))) {
                 continue;
             }
 
             const auto exFs = this->fluxExteriorFluidState_(fluxData, fluxStep, face, faceIndex,
                                                             globalDofIdx,
                                                             std::numeric_limits<Scalar>::quiet_NaN());
+            if (!flows) {
+                onFaceBegin(face, exFs);
+                onFaceEnd(face, exFs);
+                continue;
+            }
             const auto zEx = std::isfinite(face.exteriorDepth) ? face.exteriorDepth : zIn;
 
             // The exterior cell's relative permeabilities, as recorded, or this
@@ -2016,23 +2027,23 @@ public:
 
         FluxNncEnergyTerms terms;
         const auto& allFaces = this->fluxBoundary_->faces();
-        const auto addConduction = [&](const std::size_t f)
+        const auto addConduction = [&](const FluxBoundary::Face& face, const Scalar exteriorTemperature)
         {
-            if (f < allFaces.size() && f < fluxStep->temperature.size()
-                && allFaces[f].thermalTransmissibility > 0.0)
-            {
-                terms.thermalTransmissibility += allFaces[f].thermalTransmissibility;
+            if (face.thermalTransmissibility > 0.0) {
+                terms.thermalTransmissibility += face.thermalTransmissibility;
                 terms.thermalTransmissibilityTimesTemperature +=
-                    allFaces[f].thermalTransmissibility * fluxStep->temperature[f];
+                    face.thermalTransmissibility * exteriorTemperature;
             }
         };
 
         const auto fluxEnabled = (static_cast<int>(fluxData->header.mode)
                                   & static_cast<int>(EclIO::FluxFile::Mode::Flux)) != 0;
         if (!fluxEnabled) {
-            const auto onFaceBegin = [&](const auto& face, const auto&)
+            // The exterior state's temperature, as for the fully implicit
+            // model: the recorded one, or the cell's initial one without.
+            const auto onFaceBegin = [&](const auto& face, const auto& exFs)
             {
-                addConduction(static_cast<std::size_t>(&face - allFaces.data()));
+                addConduction(face, getValue(exFs.temperature(0)));
             };
             const auto onPhase = [&](const unsigned phaseIdx, const auto& q, const bool inflow, const auto& exFs)
             {
@@ -2063,7 +2074,9 @@ public:
                 continue;
             }
             const auto f = static_cast<std::size_t>(faceIndex);
-            addConduction(f);
+            if (f < allFaces.size() && f < fluxStep->temperature.size()) {
+                addConduction(allFaces[f], fluxStep->temperature[f]);
+            }
 
             std::size_t phaseSlot = 0;
             for (const auto& [phase, phaseIdx] : {std::pair{EclIO::FluxFile::Phase::Oil, unsigned{oilPhaseIdx}},

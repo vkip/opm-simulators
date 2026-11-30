@@ -16,7 +16,10 @@
   parent, since the file cannot tell it from no contact. The top and bottom
   cells of a block thrown against the boundary, whose sides partly or
   wholly face nothing in the parent, therefore conduct more than they did
-  there.
+  there. make_flux, moreover, finds the non-neighbour connections in the
+  parent's EGRID, which leaves out those sealed to flow; the heat that
+  crosses one of those in the parent goes to the cell's Cartesian
+  neighbour instead.
 
 * **One sector per reduced run.** A FLUX file describes one FLUXNUM region,
   and a reduced run covers one region. FLUXREG accepts a list of regions,
