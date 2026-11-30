@@ -106,8 +106,6 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     nldd_num_initial_newton_iter_ = Parameters::Get<Parameters::NlddNumInitialNewtonIter>();
     nldd_relative_mobility_change_tol_ = Parameters::Get<Parameters::NlddRelativeMobilityChangeTol<Scalar>>();
     nldd_num_overlap_layers_ = Parameters::Get<Parameters::NlddNumOverlapLayers>();
-    nldd_skip_distributed_well_domains_ = Parameters::Get<Parameters::NlddSkipDistributedWellDomains>();
-    nldd_global_step_damping_ = Parameters::Get<Parameters::NlddGlobalStepDamping<Scalar>>();
     nldd_relax_on_stagnation_ = Parameters::Get<Parameters::NlddRelaxOnStagnation>();
     num_local_domains_ = Parameters::Get<Parameters::NumLocalDomains>();
     local_domains_partition_imbalance_ = std::max(Scalar{1.0}, Parameters::Get<Parameters::LocalDomainsPartitioningImbalance<Scalar>>());
@@ -555,12 +553,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Number of layers of overlap cells added around each NLDD subdomain. "
          "Overlap cells are solved for in the local problem, but are owned by "
          "another subdomain. Overlap is not extended across MPI ranks.");
-    Parameters::Register<Parameters::NlddSkipDistributedWellDomains>
-        ("Do not solve the NLDD subdomains that contain connections of wells distributed "
-         "over several processes; leave them to the global iterations.");
-    Parameters::Register<Parameters::NlddGlobalStepDamping<Scalar>>
-        ("Scale the reservoir update of the global Newton step that follows the NLDD "
-         "subdomain solves by this factor (1: no damping).");
     Parameters::Register<Parameters::NlddRelaxOnStagnation>
         ("With the NLDD solver, relax the global Newton update (as on oscillation) also "
          "when the residuals after the subdomain solves stagnate, which is how a cycle "

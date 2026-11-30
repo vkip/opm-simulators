@@ -287,10 +287,6 @@ public:
     bool hasNlddSolver() const
     { return nlddSolver_ != nullptr; }
 
-    //! \brief Scale the reservoir update of the following Newton steps (1: full step).
-    void setNewtonStepScale(const Scalar scale)
-    { newton_step_scale_ = scale; }
-
 protected:
     // ---------  Data members  ---------
     static constexpr bool has_solvent_ = getPropValue<TypeTag, Properties::EnableSolvent>();
@@ -317,7 +313,6 @@ private:
     Scalar drMaxRel() const { return this->param_.dr_max_rel_; }
     Scalar maxResidualAllowed() const { return this->param_.max_residual_allowed_; }
     double linear_solve_setup_time_;
-    Scalar newton_step_scale_{1.0};
 };
 
 } // namespace Opm

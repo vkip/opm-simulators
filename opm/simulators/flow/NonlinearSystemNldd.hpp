@@ -317,17 +317,6 @@ public:
     {
         // Setup domain->well mapping.
         wellModel_.setupDomains(domains_);
-
-        domain_has_global_only_well_.clear();
-        if (model_.param().nldd_skip_distributed_well_domains_) {
-            const auto cells = wellModel_.globalOnlyWellCells();
-            domain_has_global_only_well_.resize(domains_.size(), false);
-            for (const auto& domain : domains_) {
-                domain_has_global_only_well_[domain.index] =
-                    std::ranges::any_of(domain.cells, [&cells](const int c)
-                                        { return std::ranges::binary_search(cells, c); });
-            }
-        }
     }
 
     //! \brief Do one non-linear NLDD iteration.
@@ -387,9 +376,7 @@ public:
 
             updateMobilities(domain);
 
-            const bool global_only = !domain_has_global_only_well_.empty()
-                && domain_has_global_only_well_[domain_index];
-            if (domain.skip || global_only || !domain_needs_solving_[domain_index]) {
+            if (domain.skip || !domain_needs_solving_[domain_index]) {
                 local_report.skipped_domains = true;
                 local_report.converged = true;
                 domain_reports[domain.index] = local_report;
@@ -518,11 +505,6 @@ public:
         local_reports_accumulated_.success.pre_post_time += detailTimer.stop();
 
         // Finish with a global Newton step.
-        struct ResetStepScale {
-            NonlinearSystemBlackOilReservoir<TypeTag>& model;
-            ~ResetStepScale() { model.setNewtonStepScale(1.0); }
-        } reset_step_scale{model_};
-        model_.setNewtonStepScale(model_.param().nldd_global_step_damping_);
         auto rep = model_.nonlinearIterationNewton(timer, nonlinear_solver);
         report += rep;
         if (rep.converged) {
@@ -1345,8 +1327,6 @@ private:
     BlackoilWellModelNldd<TypeTag> wellModel_; //!< NLDD well model adapter
     std::vector<Domain> domains_; //!< Vector of subdomains
     std::vector<std::unique_ptr<Mat>> domain_matrices_; //!< Vector of matrix operator for each subdomain
-    //! Subdomains with connections of wells without a subdomain, when they are not solved
-    std::vector<bool> domain_has_global_only_well_;
     std::vector<ISTLSolverType> domain_linsolvers_; //!< Vector of linear solvers for each domain
     SimulatorReport local_reports_accumulated_; //!< Accumulated convergence report for subdomain solvers per rank
     // mutable because we need to update the number of wells for each domain in getDomainAccumulatedReports()
