@@ -572,6 +572,23 @@ make_flux builds the same file from the parent's output:
 :   In a reduced run, interpolate the boundary state in time between
     records.
 
+`--flux-boundary-temperature` (default `parent`)
+:   In a thermal reduced run, the exterior temperature of the pressure-mode
+    faces: `parent` takes the file's `FLXTEMP` (the boundary cell's initial
+    temperature where the file has none), `initial` always the boundary
+    cell's initial temperature, and `column` a heat-loss column behind each
+    face: conduction into rock at rest outside the sector, see
+    [heat-loss columns](../heat-loss-columns.md). The columns suit faces
+    across which little fluid flows; where the sector's cold water flows out
+    and cools the rock beyond, they leave that rock too warm. NNC faces and
+    flux-mode files keep the parent's temperature.
+
+`--flux-boundary-temperature-warning` (default 5 K)
+:   Warn when a boundary cell whose exterior temperature is not the
+    parent's has moved further than this from its initial temperature: the
+    sector's own thermal disturbance has reached a boundary where the
+    exterior is only approximated, and a larger sector may be needed.
+
 Report step boundaries are always written, whatever the interval.
 
 ## Tests

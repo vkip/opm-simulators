@@ -104,6 +104,40 @@ struct FluxBoundaryReportStepsOnly { static constexpr bool value = false; };
 // the whole interval it covers.
 struct FluxBoundaryInterpolate { static constexpr bool value = true; };
 
+// The exterior temperature of a USEFLUX run's pressure-mode boundary faces:
+// "parent" (the FLUX file's FLXTEMP, or the boundary cell's initial
+// temperature where the file has none), "initial" (always the boundary cell's
+// initial temperature) or "column" (a heat-loss column behind each face).
+struct FluxBoundaryTemperature { static constexpr auto value = "parent"; };
+
+// Warn when a USEFLUX boundary cell whose exterior temperature is not the
+// parent's has moved further than this [K] from its initial temperature.
+template<class Scalar>
+struct FluxBoundaryTemperatureWarning { static constexpr Scalar value = 5.0; };
+
+// Heat-loss columns behind the grid's boundary faces in these directions,
+// comma separated: X-, X+, Y-, Y+, Z-, Z+ (or I/J/K). Empty for none. A face
+// with a BCCON condition conducts while BCPROP keeps it closed to flow.
+struct HeatLossFaces { static constexpr auto value = ""; };
+
+// Cells per heat-loss column, and the ratio of neighbouring cells' sizes.
+struct HeatLossColumnCells { static constexpr int value = 20; };
+template<class Scalar>
+struct HeatLossColumnGrowth { static constexpr Scalar value = 1.3; };
+
+// Length of a heat-loss column [m]; zero for five diffusion lengths over the
+// whole schedule.
+template<class Scalar>
+struct HeatLossColumnLength { static constexpr Scalar value = 0.0; };
+
+// Thermal conductivity [W/(m K)] and volumetric heat capacity [J/(m3 K)] of
+// the rock in the heat-loss columns; negative for the boundary cell's own, at
+// its initial state.
+template<class Scalar>
+struct HeatLossThermalConductivity { static constexpr Scalar value = -1.0; };
+template<class Scalar>
+struct HeatLossHeatCapacity { static constexpr Scalar value = -1.0; };
+
 } // namespace Opm::Parameters
 
 namespace Opm {
