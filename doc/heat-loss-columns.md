@@ -114,6 +114,15 @@ through doubles its length, continuing its cells' growth, whenever the
 change at its far end exceeds a hundredth of the largest in it. Since the
 cells grow geometrically, a doubling adds a few cells.
 
+### Mechanics beyond the flow grid
+
+With `flow_energy_geomech` and a mechanics grid that reaches beyond the flow
+grid (a sector's margin and padding, `--mech-sector-file`), the mechanics
+cells behind a column's face take the column's mean temperature change over
+their extent along the face's normal as thermal load, so that the rock the
+columns stand for expands or contracts too. The problem provides the columns'
+profiles through `heatLossColumnProfiles()`.
+
 ## Accuracy
 
 Against the semi-infinite solution for a face cooled by 60 K, with the
