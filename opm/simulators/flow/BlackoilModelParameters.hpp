@@ -236,9 +236,6 @@ struct NlddNumInitialNewtonIter { static constexpr int value = 1; };
 template<class Scalar>
 struct NlddRelativeMobilityChangeTol { static constexpr Scalar value = 0.1; };
 struct NlddNumOverlapLayers { static constexpr int value = 1; };
-struct NlddSkipDistributedWellDomains { static constexpr bool value = false; };
-template<class Scalar>
-struct NlddGlobalStepDamping { static constexpr Scalar value = 1.0; };
 struct NlddRelaxOnStagnation { static constexpr bool value = false; };
 struct NumLocalDomains { static constexpr int value = 0; };
 
@@ -597,10 +594,6 @@ public:
     Scalar nldd_relative_mobility_change_tol_;
     /// Number of layers of overlap cells added around each NLDD subdomain
     int nldd_num_overlap_layers_{1};
-    /// Leave subdomains with connections of distributed wells to the global iterations
-    bool nldd_skip_distributed_well_domains_{false};
-    /// Scale of the reservoir update of the global Newton step after the subdomain solves
-    Scalar nldd_global_step_damping_{1.0};
     /// Relax the global step also when the NLDD iterations stagnate
     bool nldd_relax_on_stagnation_{false};
     int num_local_domains_{0};
