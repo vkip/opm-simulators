@@ -84,6 +84,37 @@ void registerFlowProblemParameters()
     Parameters::Register<Parameters::EnableStateRollback>
         ("Enable in-memory state snapshotting and restoration on unconverged Newton iterations and chopped time steps");
 
+    Parameters::Register<Parameters::FluxBoundaryTemperature>
+        ("In a thermal USEFLUX run, the exterior temperature of the pressure-mode "
+         "boundary faces: 'parent' (the FLUX file's FLXTEMP, or the boundary cell's "
+         "initial temperature where the file has none), 'initial' (the boundary "
+         "cell's initial temperature) or 'column' (a heat-loss column behind each "
+         "face, see --heat-loss-faces)");
+    Parameters::Register<Parameters::FluxBoundaryTemperatureWarning<Scalar>>
+        ("Warn when a USEFLUX boundary cell whose exterior temperature is not the "
+         "parent's has moved further than this from its initial temperature [K]");
+    Parameters::Register<Parameters::HeatLossFaces>
+        ("Thermal runs: conduct heat into rock outside the model, through a 1D "
+         "column behind every boundary face of the grid in these directions, comma "
+         "separated: X-, X+, Y-, Y+, Z-, Z+ (Z- is the top where depth grows with "
+         "K). A face with a BCCON condition conducts while BCPROP keeps it closed "
+         "to flow (NONE); faces with USEFLUX data are left to "
+         "--flux-boundary-temperature. Empty for none");
+    Parameters::Register<Parameters::HeatLossColumnCells>
+        ("Number of cells in each heat-loss column");
+    Parameters::Register<Parameters::HeatLossColumnGrowth<Scalar>>
+        ("Ratio of the sizes of neighbouring cells in a heat-loss column, from "
+         "the face outwards");
+    Parameters::Register<Parameters::HeatLossColumnLength<Scalar>>
+        ("Length of the heat-loss columns [m]; 0 for five thermal diffusion "
+         "lengths over the whole schedule");
+    Parameters::Register<Parameters::HeatLossThermalConductivity<Scalar>>
+        ("Thermal conductivity of the rock in the heat-loss columns [W/(m K)]; "
+         "negative for the boundary cell's own");
+    Parameters::Register<Parameters::HeatLossHeatCapacity<Scalar>>
+        ("Volumetric heat capacity of the rock in the heat-loss columns "
+         "[J/(m3 K)]; negative for the boundary cell's own, fluids included");
+
     // By default, stop it after the universe will probably have stopped
     // to exist. (the ECL problem will finish the simulation explicitly
     // after it simulated the last episode specified in the deck.)

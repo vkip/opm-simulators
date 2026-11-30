@@ -48,6 +48,7 @@
 #include <opm/simulators/flow/FlowProblem.hpp>
 #include <opm/simulators/flow/FlowProblemBlackoilProperties.hpp>
 #include <opm/simulators/flow/FluxParameters.hpp>
+#include <opm/simulators/flow/HeatLossColumns.hpp>
 #include <opm/simulators/flow/MixingRateControls.hpp>
 #include <opm/simulators/flow/OutputBlackoilModule.hpp>
 #include <opm/simulators/flow/VtkTracerModule.hpp>
@@ -61,11 +62,15 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -661,6 +666,10 @@ public:
         // step.
         this->updateFluxFixedWellRates_(this->simulator().episodeIndex(), stepStart, time);
 
+        // Ahead of the base class too, which reads the boundary conditions,
+        // and with them the columns' exterior temperatures, for the step.
+        this->prepareHeatLossColumns_();
+
         FlowProblemType::beginTimeStep();
 
         // Seed the summary state from the parent run before anything reads it.
@@ -754,7 +763,11 @@ public:
             this->polymer_.maxAdsorption.resize(numElements, 0.0);
         }
 
+        // Before USEFLUX replaces the boundary half-cells of its faces with the
+        // parent's: a heat-loss column needs the boundary cell's own.
+        const auto heatLossHalfTrans = this->heatLossCellHalfTrans_();
         this->readBoundaryConditions_();
+        this->setupHeatLossColumns_(heatLossHalfTrans);
 
         if (const auto* fluxData = this->fluxBoundaryData_(); fluxData != nullptr) {
             const auto& actions = fluxData->parentActions;
@@ -839,6 +852,8 @@ public:
      */
     void endTimeStep() override
     {
+        // While the intensive quantities still are those of the converged step.
+        this->finishHeatLossColumns_();
         FlowProblemType::endTimeStep();
         this->endStepApplyAction();
     }
@@ -908,6 +923,9 @@ public:
         // never see its effect without this hack.
         this->actionHandler_
             .evalUDQAssignments(this->episodeIndex(), this->simulator().vanguard().udqState());
+
+        this->reportHeatLossColumns_();
+        this->checkFluxBoundaryTemperatureDrift_();
 
         FlowProblemType::endEpisode();
     }
@@ -1224,8 +1242,14 @@ public:
 
         if constexpr (energyModuleType != EnergyModules::NoTemperature) {
             double temperature = initialState.temperature(0);
-            if (fluxFaceIndex < fluxStep.temperature.size()) {
+            if ((this->fluxBoundaryTemperatureMode_ != FluxBoundaryTemperatureMode::Initial)
+                && (fluxFaceIndex < fluxStep.temperature.size())) {
                 temperature = fluxStep.temperature[fluxFaceIndex];
+            }
+            if (this->fluxBoundaryTemperatureMode_ == FluxBoundaryTemperatureMode::Column) {
+                if (const int column = this->heatLossColumn_(globalDofIdx, fluxFace.direction); column >= 0) {
+                    temperature = this->heatLossColumns_->exteriorTemperature(column);
+                }
             }
             fluidState.setTemperature(temperature);
         }
@@ -1329,6 +1353,17 @@ public:
                 return this->fluxExteriorFluidState_(*fluxData, *fluxStep, *fluxFace,
                                                      fluxFaceIndex, globalDofIdx,
                                                      this->fluxBoundaryFaceDepthAt_(globalDofIdx, dir));
+            }
+        }
+
+        // Behind a heat-loss column, the rock's temperature as the column
+        // presents it over the step.
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            if (const int column = this->heatLossColumn_(globalDofIdx, dir);
+                (column >= 0) && !this->heatLossFaces_[column].flux && this->heatLossActive_[column]) {
+                auto fluidState = initialFluidStates_[globalDofIdx];
+                fluidState.setTemperature(this->heatLossColumns_->exteriorTemperature(column));
+                return fluidState;
             }
         }
 
@@ -2994,6 +3029,416 @@ protected:
     ActionHandler<Scalar, IndexTraits> actionHandler_;
 
     HybridNewton hybridNewton_;
+
+    // ---------------------------------------------------------------------
+    // Heat-loss columns: conduction into rock outside the model, see
+    // HeatLossColumns. A column sits behind every boundary face in the
+    // directions of --heat-loss-faces that has neither a BCCON condition nor
+    // USEFLUX data, and, with --flux-boundary-temperature=column, behind every
+    // USEFLUX pressure-mode face. Each step, the columns are eliminated into a
+    // conductance and an exterior temperature per face, imposed through the
+    // face's boundary thermal half-transmissibility and the exterior fluid
+    // state; at the end of the step each column takes the heat the flow
+    // equations moved across its face.
+
+    enum class FluxBoundaryTemperatureMode { Parent, Initial, Column };
+
+    struct HeatLossFace
+    {
+        unsigned cell = 0;
+        unsigned boundaryFaceIdx = 0;
+        FaceDir::DirEnum dir = FaceDir::DirEnum::Unknown;
+        Scalar halfTrans = 0.0;   //!< The boundary cell's own half-cell to the face [m].
+        Scalar area = 0.0;        //!< [m2]
+        bool flux = false;        //!< A USEFLUX face.
+        bool interior = true;     //!< Owned by this rank.
+    };
+
+    FluxBoundaryTemperatureMode fluxBoundaryTemperatureMode_ = FluxBoundaryTemperatureMode::Parent;
+    std::unique_ptr<HeatLossColumns> heatLossColumns_;
+    std::vector<HeatLossFace> heatLossFaces_;
+    typename FlowProblemType::template BCData<int> heatLossColumnIndex_; //!< Column + 1, 0 for none.
+    std::vector<Scalar> heatLossStepConductivity_; //!< The cell conductivity each face's step was set with.
+    std::vector<Scalar> heatLossLastRate_;         //!< Heat into each column over the last step [W].
+    std::vector<char> heatLossActive_;             //!< Whether each column is in use this step.
+    Scalar heatLossReportedHeat_ = 0.0;            //!< Cumulative heat at the last report [J].
+    bool heatLossColumnsBuilt_ = false;
+
+    //! \brief The column behind a boundary face, or -1.
+    int heatLossColumn_(const unsigned cell, const FaceDir::DirEnum dir) const
+    {
+        if (this->heatLossFaces_.empty() || (dir == FaceDir::DirEnum::Unknown)) {
+            return -1;
+        }
+        const auto& index = this->heatLossColumnIndex_(dir);
+        return (cell < index.size()) ? index[cell] - 1 : -1;
+    }
+
+    bool heatLossColumnFace_(const unsigned cell, const FaceDir::DirEnum dir) const override
+    {
+        const int column = this->heatLossColumn_(cell, dir);
+        return (column >= 0) && !this->heatLossFaces_[column].flux && this->heatLossActive_[column];
+    }
+
+    static FluxBoundaryTemperatureMode fluxBoundaryTemperatureMode(const std::string& name)
+    {
+        if (name == "parent") {
+            return FluxBoundaryTemperatureMode::Parent;
+        }
+        if (name == "initial") {
+            return FluxBoundaryTemperatureMode::Initial;
+        }
+        if (name == "column") {
+            return FluxBoundaryTemperatureMode::Column;
+        }
+        OPM_THROW(std::invalid_argument, "--flux-boundary-temperature must be parent, initial or column, not '"
+                  + name + "'");
+    }
+
+    //! \brief Directions of --heat-loss-faces.
+    static std::vector<FaceDir::DirEnum> heatLossDirections()
+    {
+        std::vector<FaceDir::DirEnum> dirs;
+        std::stringstream list(Parameters::Get<Parameters::HeatLossFaces>());
+        std::string token;
+        while (std::getline(list, token, ',')) {
+            token.erase(std::remove_if(token.begin(), token.end(),
+                                       [](const unsigned char c) { return std::isspace(c); }),
+                        token.end());
+            if (token.empty()) {
+                continue;
+            }
+            std::transform(token.begin(), token.end(), token.begin(),
+                           [](const unsigned char c) { return std::toupper(c); });
+            try {
+                dirs.push_back(FaceDir::FromString(token));
+            }
+            catch (const std::invalid_argument&) {
+                OPM_THROW(std::invalid_argument, "--heat-loss-faces: '" + token + "' is not one of "
+                          "X-, X+, Y-, Y+, Z-, Z+");
+            }
+        }
+        return dirs;
+    }
+
+    //! \brief The boundary half-cells, if any column may need them.
+    std::map<std::pair<unsigned, unsigned>, Scalar> heatLossCellHalfTrans_() const
+    {
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            if (!heatLossDirections().empty()
+                || (fluxBoundaryTemperatureMode(Parameters::Get<Parameters::FluxBoundaryTemperature>())
+                    == FluxBoundaryTemperatureMode::Column)) {
+                return this->transmissibilities_.getThermalHalfTransBoundary();
+            }
+        }
+        return {};
+    }
+
+    //! \brief Choose the faces that get a column. Called once the deck's and
+    //!        the FLUX file's boundary conditions are known.
+    void setupHeatLossColumns_(const std::map<std::pair<unsigned, unsigned>, Scalar>& halfTrans)
+    {
+        this->fluxBoundaryTemperatureMode_ =
+            fluxBoundaryTemperatureMode(Parameters::Get<Parameters::FluxBoundaryTemperature>());
+        const auto dirs = heatLossDirections();
+
+        const auto* fluxData = this->fluxBoundaryData_();
+        const bool fluxPressure = (fluxData != nullptr)
+            && ((static_cast<int>(fluxData->header.mode)
+                 & static_cast<int>(EclIO::FluxFile::Mode::Pressure)) != 0);
+        const bool fluxColumns = fluxPressure
+            && (this->fluxBoundaryTemperatureMode_ == FluxBoundaryTemperatureMode::Column);
+        if ((fluxData != nullptr) && !fluxPressure
+            && (this->fluxBoundaryTemperatureMode_ != FluxBoundaryTemperatureMode::Parent)) {
+            OpmLog::warning("--flux-boundary-temperature applies to pressure-mode FLUX files only; "
+                            "this one has rates only, which keep the parent's temperature");
+        }
+        if (dirs.empty() && !fluxColumns) {
+            return;
+        }
+        if constexpr (energyModuleType != EnergyModules::FullyImplicitThermal) {
+            OPM_THROW(std::runtime_error, "Heat-loss columns (--heat-loss-faces, "
+                      "--flux-boundary-temperature=column) need a fully implicit thermal run (THERMAL)");
+        }
+        else {
+            const auto& gridView = this->simulator().vanguard().gridView();
+            const auto& elementMapper = this->model().elementMapper();
+            const auto numElems = static_cast<std::size_t>(gridView.size(/*codim=*/0));
+            this->heatLossColumnIndex_.resize(numElems, 0);
+
+            for (const auto& elem : elements(gridView)) {
+                const auto elemIdx = static_cast<unsigned>(elementMapper.index(elem));
+                unsigned ordinal = 0;
+                for (const auto& is : intersections(gridView, elem)) {
+                    // Numbered as EcfvStencil::updateTopology() numbers them.
+                    if (is.neighbor()) {
+                        continue;
+                    }
+                    const auto thisOrdinal = ordinal++;
+                    if (!is.boundary()) {
+                        continue;
+                    }
+                    const auto dir = FaceDir::FromIntersectionIndex(is.indexInInside());
+                    // A face with a BCCON condition gets a column too, used
+                    // while the deck keeps the face closed to flow.
+                    const bool deckBc = this->bcindex_(dir)[elemIdx] != 0;
+                    const bool flux = this->fluxBoundaryFaceSlot_(elemIdx, dir) > 0;
+                    if (flux && deckBc) {
+                        continue;
+                    }
+                    if (flux ? !fluxColumns : (std::find(dirs.begin(), dirs.end(), dir) == dirs.end())) {
+                        continue;
+                    }
+                    const auto pos = halfTrans.find({elemIdx, thisOrdinal});
+                    if ((pos == halfTrans.end()) || !(pos->second > 0.0)) {
+                        continue;
+                    }
+                    this->heatLossFaces_.push_back({elemIdx, thisOrdinal, dir, pos->second,
+                                                    static_cast<Scalar>(is.geometry().volume()), flux,
+                                                    elem.partitionType() == Dune::InteriorEntity});
+                    this->heatLossColumnIndex_(dir)[elemIdx] = static_cast<int>(this->heatLossFaces_.size());
+                }
+            }
+
+            const auto& comm = gridView.comm();
+            std::array<std::size_t, 7> counts{};   // per direction, then USEFLUX faces
+            for (const auto& face : this->heatLossFaces_) {
+                if (face.interior) {
+                    ++counts[face.flux ? 6 : FaceDir::ToIntersectionIndex(face.dir)];
+                }
+            }
+            comm.sum(counts.data(), counts.size());
+            const auto total = std::accumulate(counts.begin(), counts.end(), std::size_t{0});
+            if (total == 0) {
+                OpmLog::warning("No boundary face qualifies for a heat-loss column");
+            }
+            else {
+                static constexpr std::array names{"X-", "X+", "Y-", "Y+", "Z-", "Z+"};
+                std::string perDirection;
+                for (std::size_t d = 0; d < 6; ++d) {
+                    if (counts[d] > 0) {
+                        perDirection += fmt::format("{}{}: {}", perDirection.empty() ? "" : ", ",
+                                                    names[d], counts[d]);
+                    }
+                }
+                if (counts[6] > 0) {
+                    perDirection += fmt::format("{}USEFLUX faces: {}", perDirection.empty() ? "" : ", ",
+                                                counts[6]);
+                }
+                OpmLog::info(fmt::format("Heat-loss columns behind {} boundary faces ({})", total, perDirection));
+            }
+
+            if (!this->heatLossFaces_.empty()) {
+                this->heatLossActive_.assign(this->heatLossFaces_.size(), 1);
+                this->nonTrivialBoundaryConditions_ = true;
+                this->heatLossColumns_ = std::make_unique<HeatLossColumns>(HeatLossColumns::Discretisation{
+                    Parameters::Get<Parameters::HeatLossColumnCells>(),
+                    static_cast<double>(Parameters::Get<Parameters::HeatLossColumnGrowth<Scalar>>())});
+            }
+        }
+    }
+
+    //! \brief The intensive quantities of a cell, updating the cache if it has
+    //!        gone stale.
+    const IntensiveQuantities& heatLossIntensiveQuantities_(const unsigned cell) const
+    {
+        if (this->model().cachedIntensiveQuantities(cell, /*timeIdx=*/0) == nullptr) {
+            this->model().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
+        }
+        return this->model().intensiveQuantities(cell, /*timeIdx=*/0);
+    }
+
+    //! \brief Add the columns, with properties from the boundary cells' state
+    //!        at the start of the run unless given.
+    void buildHeatLossColumns_()
+    {
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            using Evaluation = GetPropType<TypeTag, Properties::Evaluation>;
+            const auto& schedule = this->simulator().vanguard().schedule();
+            const double duration = schedule.seconds(schedule.size() - 1);
+            const Scalar givenConductivity = Parameters::Get<Parameters::HeatLossThermalConductivity<Scalar>>();
+            const Scalar givenCapacity = Parameters::Get<Parameters::HeatLossHeatCapacity<Scalar>>();
+            const Scalar givenLength = Parameters::Get<Parameters::HeatLossColumnLength<Scalar>>();
+
+            double minLength = std::numeric_limits<double>::max();
+            double maxLength = 0.0;
+            this->heatLossStepConductivity_.assign(this->heatLossFaces_.size(), 0.0);
+            this->heatLossLastRate_.assign(this->heatLossFaces_.size(), 0.0);
+            for (std::size_t faceIdx = 0; faceIdx < this->heatLossFaces_.size(); ++faceIdx) {
+                const auto& face = this->heatLossFaces_[faceIdx];
+                const auto& intQuants = this->heatLossIntensiveQuantities_(face.cell);
+                const auto& fs = intQuants.fluidState();
+                const double cellConductivity = getValue(intQuants.totalThermalConductivity());
+                this->heatLossStepConductivity_[faceIdx] = cellConductivity;
+
+                // The bulk heat capacity: the temperature derivative of the
+                // energy the cell stores per unit volume.
+                Evaluation storage = intQuants.rockFraction() * intQuants.rockInternalEnergy();
+                for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+                    if (FluidSystem::phaseIsActive(phaseIdx)) {
+                        storage += intQuants.porosity() * fs.saturation(phaseIdx)
+                            * fs.density(phaseIdx) * fs.internalEnergy(phaseIdx);
+                    }
+                }
+                const double cellCapacity = storage.derivative(Indices::temperatureIdx);
+
+                HeatLossColumns::Column column;
+                column.area = face.area;
+                column.conductivity = (givenConductivity > 0.0) ? givenConductivity : cellConductivity;
+                column.heatCapacity = (givenCapacity > 0.0) ? givenCapacity : cellCapacity;
+                column.cellConductance = cellConductivity * face.halfTrans;
+                column.initialTemperature = this->initialFluidStates_[face.cell].temperature(/*phaseIdx=*/0);
+                column.length = (givenLength > 0.0)
+                    ? givenLength
+                    : HeatLossColumns::defaultLength(column.conductivity, column.heatCapacity, duration);
+                if (!(column.conductivity > 0.0) || !(column.heatCapacity > 0.0)) {
+                    OPM_THROW(std::runtime_error,
+                              fmt::format("Heat-loss column behind cell {}: no positive thermal conductivity "
+                                          "({} W/(m K)) or heat capacity ({} J/(m3 K)); give them with "
+                                          "--heat-loss-thermal-conductivity and --heat-loss-heat-capacity",
+                                          face.cell, column.conductivity, column.heatCapacity));
+                }
+                minLength = std::min(minLength, column.length);
+                maxLength = std::max(maxLength, column.length);
+                this->heatLossColumns_->addColumn(column);
+            }
+
+            const auto& comm = this->simulator().vanguard().gridView().comm();
+            minLength = comm.min(minLength);
+            maxLength = comm.max(maxLength);
+            if (maxLength > 0.0) {
+                OpmLog::info(fmt::format("Heat-loss columns: {} cells growing by {}, {:.4g} to {:.4g} m long",
+                                         Parameters::Get<Parameters::HeatLossColumnCells>(),
+                                         Parameters::Get<Parameters::HeatLossColumnGrowth<Scalar>>(),
+                                         minLength, maxLength));
+            }
+        }
+        this->heatLossColumnsBuilt_ = true;
+    }
+
+    //! \brief Eliminate the columns for the coming step, and impose them.
+    void prepareHeatLossColumns_()
+    {
+        if (!this->heatLossColumns_) {
+            return;
+        }
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            if (!this->heatLossColumnsBuilt_) {
+                this->buildHeatLossColumns_();
+            }
+            this->heatLossColumns_->prepareStep(this->simulator().timeStepSize());
+            for (std::size_t column = 0; column < this->heatLossFaces_.size(); ++column) {
+                const auto& face = this->heatLossFaces_[column];
+                // The cell's conductivity now, or as in the last step if the
+                // intensive quantities are not at hand.
+                if (const auto* intQuants = this->model().cachedIntensiveQuantities(face.cell, /*timeIdx=*/0)) {
+                    this->heatLossStepConductivity_[column] = getValue(intQuants->totalThermalConductivity());
+                }
+                const double conductivity = this->heatLossStepConductivity_[column];
+                // Where the deck opens the face to flow, its own boundary
+                // condition applies, with the face's own half-cell.
+                this->heatLossActive_[column] = face.flux || this->deckBoundaryClosed_(face.cell, face.dir);
+                // The boundary flux is the cell's conductivity times this
+                // half-transmissibility times the temperature difference.
+                const double halfTrans = !this->heatLossActive_[column]
+                    ? face.halfTrans
+                    : (conductivity > 0.0) ? this->heatLossColumns_->conductance(column) / conductivity
+                                           : 0.0;
+                this->transmissibilities_.setThermalHalfTransBoundary(face.cell, face.boundaryFaceIdx, halfTrans);
+            }
+        }
+    }
+
+    //! \brief Advance the columns with the heat that crossed their faces.
+    void finishHeatLossColumns_()
+    {
+        if (!this->heatLossColumns_ || !this->heatLossColumnsBuilt_) {
+            return;
+        }
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            const double dt = this->simulator().timeStepSize();
+            for (std::size_t column = 0; column < this->heatLossFaces_.size(); ++column) {
+                const auto& face = this->heatLossFaces_[column];
+                const auto& intQuants = this->heatLossIntensiveQuantities_(face.cell);
+                const double stepConductivity = this->heatLossStepConductivity_[column];
+                const double halfTrans = (stepConductivity > 0.0)
+                    ? this->heatLossColumns_->conductance(column) / stepConductivity
+                    : 0.0;
+                // As the flow equations had it: out of the cell, into the column.
+                const double rate = !this->heatLossActive_[column] ? 0.0
+                    : getValue(intQuants.totalThermalConductivity()) * halfTrans
+                    * (getValue(intQuants.fluidState().temperature(/*phaseIdx=*/0))
+                       - this->heatLossColumns_->exteriorTemperature(column));
+                this->heatLossColumns_->finishStep(column, dt, rate);
+                this->heatLossLastRate_[column] = rate;
+            }
+        }
+    }
+
+    //! \brief Log the heat that has gone into the rock outside the model.
+    void reportHeatLossColumns_()
+    {
+        if (!this->heatLossColumns_ || !this->heatLossColumnsBuilt_) {
+            return;
+        }
+        double cumulative = 0.0;
+        double rate = 0.0;
+        for (std::size_t column = 0; column < this->heatLossFaces_.size(); ++column) {
+            if (this->heatLossFaces_[column].interior) {
+                cumulative += this->heatLossColumns_->cumulativeHeat(column);
+                rate += this->heatLossLastRate_[column];
+            }
+        }
+        const auto& comm = this->simulator().vanguard().gridView().comm();
+        cumulative = comm.sum(cumulative);
+        rate = comm.sum(rate);
+        OpmLog::info(fmt::format("Heat-loss columns: {:.6g} GJ into the rock outside the model over the "
+                                 "report step, {:.6g} GJ since the start; {:.6g} kW at its end",
+                                 (cumulative - this->heatLossReportedHeat_) * 1.0e-9,
+                                 cumulative * 1.0e-9, rate * 1.0e-3));
+        this->heatLossReportedHeat_ = cumulative;
+    }
+
+    //! \brief Warn when a USEFLUX boundary cell whose exterior temperature is
+    //!        not the parent's has moved away from its initial temperature: the
+    //!        sector's thermal disturbance has reached a boundary where the
+    //!        exterior is only approximated.
+    void checkFluxBoundaryTemperatureDrift_() const
+    {
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            const auto* fluxData = this->fluxBoundaryData_();
+            if ((fluxData == nullptr) || !this->fluxBoundary_) {
+                return;
+            }
+            if ((this->fluxBoundaryTemperatureMode_ == FluxBoundaryTemperatureMode::Parent)
+                && fluxData->header.hasTemperature) {
+                return;
+            }
+            double drift = 0.0;
+            for (const auto& face : this->fluxBoundary_->faces()) {
+                if (face.interiorActiveCell < 0) {
+                    continue;
+                }
+                const auto cell = static_cast<unsigned>(face.interiorActiveCell);
+                const auto* intQuants = this->model().cachedIntensiveQuantities(cell, /*timeIdx=*/0);
+                if (intQuants == nullptr) {
+                    continue;
+                }
+                drift = std::max(drift, std::abs(getValue(intQuants->fluidState().temperature(0))
+                                                 - this->initialFluidStates_[cell].temperature(0)));
+            }
+            drift = this->simulator().vanguard().gridView().comm().max(drift);
+            const Scalar limit = Parameters::Get<Parameters::FluxBoundaryTemperatureWarning<Scalar>>();
+            if (drift > limit) {
+                OpmLog::warning(fmt::format("USEFLUX: a boundary cell's temperature has moved {:.3g} K from its "
+                                            "initial value, where the exterior temperature is {} rather than "
+                                            "the parent's. Consider a larger sector.",
+                                            drift,
+                                            (this->fluxBoundaryTemperatureMode_ == FluxBoundaryTemperatureMode::Column)
+                                            ? "a heat-loss column's" : "the initial one"));
+            }
+        }
+    }
 
 private:
     /// Whether ECL summary/FIP evaluation is wired up for this grid

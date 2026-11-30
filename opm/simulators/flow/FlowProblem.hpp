@@ -1533,6 +1533,11 @@ public:
                 return { BCType::FREE, RateVector(0.0) };
             }
 
+            // Conduction into rock outside the model, through a heat-loss column.
+            if (this->heatLossColumnFace_(globalSpaceIdx, dir)) {
+                return { BCType::THERMAL, RateVector(0.0) };
+            }
+
             return { BCType::NONE, RateVector(0.0) };
         }
 
@@ -1541,6 +1546,11 @@ public:
             return { BCType::NONE, RateVector(0.0) };
         }
         const auto& bc = schedule[this->episodeIndex()].bcstate[bcDirIndex[globalSpaceIdx]];
+        // A face the deck closes to flow may still conduct heat into the
+        // rock beyond it, through a heat-loss column.
+        if ((bc.bctype == BCType::NONE) && this->heatLossColumnFace_(globalSpaceIdx, dir)) {
+            return { BCType::THERMAL, RateVector(0.0) };
+        }
         if (bc.bctype!=BCType::RATE) {
             return { bc.bctype, RateVector(0.0) };
         }
@@ -3338,6 +3348,23 @@ protected:
     virtual void handleOxygBC(const BCState::BCFace&, RateVector&) const = 0;
 
     virtual void handleUreaBC(const BCState::BCFace&, RateVector&) const = 0;
+
+    //! \brief Whether a heat-loss column, in use this step, sits behind a
+    //!        boundary face without USEFLUX pressure data.
+    virtual bool heatLossColumnFace_(unsigned /*globalSpaceIdx*/, FaceDir::DirEnum /*dir*/) const
+    { return false; }
+
+    //! \brief Whether the deck leaves a boundary face closed to flow in the
+    //!        current report step: no BCCON condition on it, or one of type NONE.
+    bool deckBoundaryClosed_(const unsigned globalSpaceIdx, const FaceDir::DirEnum dir) const
+    {
+        const auto& bcDirIndex = bcindex_(dir);
+        if ((globalSpaceIdx >= bcDirIndex.size()) || (bcDirIndex[globalSpaceIdx] == 0)) {
+            return true;
+        }
+        const auto& bcstate = this->simulator().vanguard().schedule()[this->episodeIndex()].bcstate;
+        return (bcstate.size() == 0) || (bcstate[bcDirIndex[globalSpaceIdx]].bctype == BCType::NONE);
+    }
 
     BCData<int> bcindex_;
     BCData<int> fluxBoundaryFaceIndex_;
