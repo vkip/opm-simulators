@@ -1709,6 +1709,49 @@ struct SummarySampleOut {
     std::vector<double> values;
 };
 
+//! The efficiency factors in a well or group cumulative that are not in its
+//! rate: the well's own and those of the groups above it, or the group's own
+//! and those above it. Without them, WEFAC 0.9 turns a WOPT difference into
+//! nine tenths of WOPR.
+double cumulativeOnlyEfficiency(const Opm::Schedule& schedule,
+                                const std::string& key,
+                                const std::size_t step)
+{
+    const auto colon = key.find(':');
+    if (colon == std::string::npos) {
+        return 1.0;
+    }
+
+    const auto name = key.substr(colon + 1);
+    auto factor = 1.0;
+    std::optional<std::string> group;
+
+    switch (Opm::EclIO::SummaryNode::category_from_keyword(key.substr(0, colon))) {
+    case Opm::EclIO::SummaryNode::Category::Well:
+        if (!schedule.hasWell(name, step)) {
+            return 1.0;
+        }
+        factor = schedule.getWell(name, step).getEfficiencyFactor();
+        group = schedule.getWell(name, step).groupName();
+        break;
+
+    case Opm::EclIO::SummaryNode::Category::Group:
+        group = name;
+        break;
+
+    default:
+        return 1.0;
+    }
+
+    while (group.has_value() && schedule.hasGroup(*group, step)) {
+        const auto& g = schedule.getGroup(*group, step);
+        factor *= g.getGroupEfficiencyFactor();
+        group = g.flow_group();
+    }
+
+    return factor;
+}
+
 //! The samples to embed, from every summary step the parent wrote.
 //!
 //! Retains a step when it closes a report step, when it is the first, or when
@@ -1721,6 +1764,7 @@ struct SummarySampleOut {
 //! at report steps only (RPTONLY), and otherwise from the rates of the steps
 //! the parent wrote. Everything else is the value at the sample.
 std::vector<SummarySampleOut> embeddedSummarySamples(const SummaryPayload& payload,
+                                                     const Opm::Schedule& schedule,
                                                      const double minInterval)
 {
     constexpr double secondsPerDayLocal = 86400.0;
@@ -1800,6 +1844,15 @@ std::vector<SummarySampleOut> embeddedSummarySamples(const SummaryPayload& paylo
         sample.values = values;
         if (accumulated > 0.0) {
             const auto days = payload.times[n] - lastRetainedDays;
+
+            // Retained samples close every report step, so the interval lies
+            // within one.
+            const auto middle = 0.5 * (lastRetainedDays + payload.times[n]) * secondsPerDayLocal;
+            std::size_t step = 0;
+            while ((step + 1 < schedule.size()) && (schedule.seconds(step + 1) <= middle)) {
+                ++step;
+            }
+
             for (std::size_t i = 0; i < values.size(); ++i) {
                 if (!isRate[i]) {
                     continue;
@@ -1809,8 +1862,9 @@ std::vector<SummarySampleOut> embeddedSummarySamples(const SummaryPayload& paylo
                 // start from zero.
                 if (const auto t = totalOf[i]; t.has_value() && !first && (days > 0.0)) {
                     const auto produced = values[*t] - lastRetainedValues[*t];
-                    if (produced >= 0.0) {
-                        sample.values[i] = produced / days;
+                    const auto efficiency = cumulativeOnlyEfficiency(schedule, payload.keys[i], step);
+                    if ((produced >= 0.0) && (efficiency > 0.0)) {
+                        sample.values[i] = produced / days / efficiency;
                     }
                 }
             }
@@ -3234,7 +3288,7 @@ int run(const Options& opt)
     std::size_t numSummarySamples = 0;
     if (summaryPayload && !summaryPayload->keys.empty()) {
         const auto minInterval = opt.summaryMinInterval * secondsPerDay;
-        const auto samples = embeddedSummarySamples(*summaryPayload, minInterval);
+        const auto samples = embeddedSummarySamples(*summaryPayload, schedule, minInterval);
         numSummarySamples = samples.size();
 
         for (auto& dumper : dumpers) {
