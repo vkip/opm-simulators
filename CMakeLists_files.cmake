@@ -134,6 +134,7 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/flow/flux/FluxRegions.cpp
   opm/simulators/flow/flux/FluxSummaryKeys.cpp
   opm/simulators/flow/flux/ParentSummary.cpp
+  opm/simulators/flow/HeatLossColumns.cpp
   opm/simulators/flow/HybridNewtonConfig.cpp
   opm/simulators/flow/InterRegFlows.cpp
   opm/simulators/flow/KeywordValidation.cpp
@@ -527,6 +528,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_glift1.cpp
   tests/test_graphcoloring.cpp
   tests/test_GroupState.cpp
+  tests/test_HeatLossColumns.cpp
   tests/test_FluxActivation.cpp
   tests/test_FluxBoundary.cpp
   tests/test_FluxDumper.cpp
@@ -1166,6 +1168,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/GenericThresholdPressure_impl.hpp
   opm/simulators/flow/GenericTracerModel.hpp
   opm/simulators/flow/GenericTracerModel_impl.hpp
+  opm/simulators/flow/HeatLossColumns.hpp
   opm/simulators/flow/HybridNewton.hpp
   opm/simulators/flow/HybridNewtonConfig.hpp
   opm/simulators/flow/InterRegFlows.hpp
