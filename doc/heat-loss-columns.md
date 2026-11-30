@@ -21,25 +21,30 @@ face: the topmost active cell of each column for `Z-`, the bottommost for
 `Z+`, and the same along the rows for the lateral directions.
 
 A face towards an inactive cell inside the grid does not get one unless
-`--heat-loss-interior-faces=true`. Where MINPV or PINCH removed a thin
-layer, the cells on either side face each other across it, and a column on
-each would stand for rock at the initial temperature where there is
-reservoir a short way off: in a cooled region with many pinch-outs, every
-one of them would warm it. (OPM does not conduct heat across the NNCs that
-join such cells either, so they exchange heat only through the fluid that
-flows between them.) Behind a thick inactive layer, a shale say, a column is
-a fair model, and the option gives one.
+`--heat-loss-interior-faces=true`. Where MINPV or ACTNUM removed a thin
+layer and PINCH does not join the cells on either side, they face each other
+across it, and a column on each would stand for rock at the initial
+temperature where there is reservoir a short way off: in a cooled region
+with many such layers, every one of them would warm it. (With PINCH the
+cells are joined across the layer as if they touched, for heat as well as
+flow, and have no such faces.) Behind a thick inactive layer, a shale say, a
+column is a fair model, and the option gives one.
 
 A face with a BCCON boundary condition, as geomechanics decks have on every
 side, conducts through its column while BCPROP keeps it closed to flow (type
-`NONE`), and follows its own boundary condition otherwise. Faces with
-USEFLUX boundary data get a column only with
+`NONE`), and follows its own boundary condition otherwise. In a USEFLUX
+sector, the faces with boundary data get columns only with
 `--flux-boundary-temperature=column` (see the
-[sector documentation](sector/03-technical.md#run-time-parameters)). On a
-side where a USEFLUX sector meets its parent through a non-neighbour
-connection, such as a fault with throw, no face gets one: the FLUX file
-conducts heat across those connections, and a column would conduct it a
-second time.
+[sector documentation](sector/03-technical.md#run-time-parameters)). Each
+side of a boundary cell on which the FLUX file has faces then gets one,
+through the cell's own face there, and it stands in for the parent beyond
+as far as heat goes: the file's faces on that side, the non-neighbour
+connections across a fault with throw included, take their exterior
+temperature from it and conduct no heat of their own. Without that option,
+no face on a side where the sector meets its parent through a non-neighbour
+connection gets a column from `--heat-loss-faces`: the FLUX file conducts
+heat across those connections, and a column would conduct it a second
+time.
 
 | Parameter | Default | Meaning |
 |:--|:--|:--|
@@ -95,6 +100,7 @@ splitting error, the same with and without columns, is several degrees.
 * One-dimensional: no conduction along the rock outside the model, which is
   small where the cooled region is much wider than the depth the cooling
   reaches into the rock.
-* No columns at a USEFLUX sector's NNC faces, which have no face in the
-  sector's grid: they keep the parent's temperature.
+* A USEFLUX side's column covers the boundary cell's whole face there,
+  whichever of the parent's cells it touches, and none at all for a
+  flux-mode FLUX file, whose faces keep the parent's temperature.
 * Untested with the GPU assembly.
