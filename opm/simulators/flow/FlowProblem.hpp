@@ -3091,6 +3091,17 @@ protected:
         };
 
         this->fluxBoundary_->applyTransmissibilityOverrides(transmissibilities_, ordinal);
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal ||
+                      energyModuleType == EnergyModules::SequentialImplicitThermal) {
+            const auto filled = this->fluxBoundary_->fillMissingThermalTransmissibilities(transmissibilities_, ordinal);
+            const auto filledTotal = this->simulator().vanguard().grid().comm().sum(filled);
+            if (filledTotal > 0) {
+                OpmLog::info(fmt::format("USEFLUX: the FLUX file has no thermal transmissibility (FLXTHTR) "
+                                         "for {} boundary face(s); conducting across them through both "
+                                         "half-cells of the boundary cell, the exterior one taken equal "
+                                         "to the interior one.", filledTotal));
+            }
+        }
         this->fluxBoundary_->applyThermalTransmissibilityOverrides(transmissibilities_, ordinal);
     }
 
