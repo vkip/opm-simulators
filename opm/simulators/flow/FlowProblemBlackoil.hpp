@@ -852,9 +852,16 @@ public:
      */
     void endTimeStep() override
     {
-        // While the intensive quantities still are those of the converged step.
-        this->finishHeatLossColumns_();
-        FlowProblemType::endTimeStep();
+        // With TEMP, the base class solves the step's temperature; otherwise the
+        // intensive quantities still are those of the converged step.
+        if constexpr (energyModuleType == EnergyModules::SequentialImplicitThermal) {
+            FlowProblemType::endTimeStep();
+            this->finishHeatLossColumns_();
+        }
+        else {
+            this->finishHeatLossColumns_();
+            FlowProblemType::endTimeStep();
+        }
         this->endStepApplyAction();
     }
 
@@ -1358,7 +1365,7 @@ public:
 
         // Behind a heat-loss column, the rock's temperature as the column
         // presents it over the step.
-        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+        if constexpr (heatLossEnergy_) {
             if (const int column = this->heatLossColumn_(globalDofIdx, dir);
                 (column >= 0) && !this->heatLossFaces_[column].flux && this->heatLossActive_[column]) {
                 auto fluidState = initialFluidStates_[globalDofIdx];
@@ -3043,6 +3050,10 @@ protected:
 
     enum class FluxBoundaryTemperatureMode { Parent, Initial, Column };
 
+    static constexpr bool heatLossEnergy_ =
+        (energyModuleType == EnergyModules::FullyImplicitThermal)
+        || (energyModuleType == EnergyModules::SequentialImplicitThermal);
+
     struct HeatLossFace
     {
         unsigned cell = 0;
@@ -3124,7 +3135,7 @@ protected:
     //! \brief The boundary half-cells, if any column may need them.
     std::map<std::pair<unsigned, unsigned>, Scalar> heatLossCellHalfTrans_() const
     {
-        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+        if constexpr (heatLossEnergy_) {
             if (!heatLossDirections().empty()
                 || (fluxBoundaryTemperatureMode(Parameters::Get<Parameters::FluxBoundaryTemperature>())
                     == FluxBoundaryTemperatureMode::Column)) {
@@ -3156,15 +3167,95 @@ protected:
         if (dirs.empty() && !fluxColumns) {
             return;
         }
-        if constexpr (energyModuleType != EnergyModules::FullyImplicitThermal) {
+        if constexpr (!heatLossEnergy_) {
             OPM_THROW(std::runtime_error, "Heat-loss columns (--heat-loss-faces, "
-                      "--flux-boundary-temperature=column) need a fully implicit thermal run (THERMAL)");
+                      "--flux-boundary-temperature=column) need a thermal run (THERMAL or TEMP)");
         }
         else {
-            const auto& gridView = this->simulator().vanguard().gridView();
+            const auto& vanguard = this->simulator().vanguard();
+            const auto& gridView = vanguard.gridView();
+            const auto& comm = gridView.comm();
             const auto& elementMapper = this->model().elementMapper();
             const auto numElems = static_cast<std::size_t>(gridView.size(/*codim=*/0));
             this->heatLossColumnIndex_.resize(numElems, 0);
+
+            // In each direction asked for, the index along it of the outermost
+            // active cell on every grid line in that direction, over all ranks.
+            // Only that cell's face gets a column unless --heat-loss-interior-faces:
+            // a face towards an inactive cell inside the grid, such as either
+            // side of a layer MINPV or PINCH removed, has reservoir close beyond.
+            const auto& dims = vanguard.cartesianDimensions();
+            const bool interiorFaces = Parameters::Get<Parameters::HeatLossInteriorFaces>();
+            const auto cellIjk = [&vanguard](const unsigned elemIdx)
+            {
+                std::array<int, 3> ijk{};
+                vanguard.cartesianCoordinate(elemIdx, ijk);
+                return ijk;
+            };
+            const auto lineOf = [&dims](const std::array<int, 3>& ijk, const int axis)
+            {
+                return (axis == 0) ? static_cast<std::size_t>(ijk[1]) + static_cast<std::size_t>(dims[1]) * ijk[2]
+                     : (axis == 1) ? static_cast<std::size_t>(ijk[0]) + static_cast<std::size_t>(dims[0]) * ijk[2]
+                                   : static_cast<std::size_t>(ijk[0]) + static_cast<std::size_t>(dims[0]) * ijk[1];
+            };
+            std::array<std::vector<int>, 6> outermost;
+            if (!interiorFaces) {
+                for (const auto dir : dirs) {
+                    const int dirIdx = FaceDir::ToIntersectionIndex(dir);
+                    const int axis = dirIdx / 2;
+                    const bool minus = (dirIdx % 2) == 0;
+                    const auto numLines = static_cast<std::size_t>(dims[(axis + 1) % 3])
+                        * static_cast<std::size_t>(dims[(axis + 2) % 3]);
+                    auto& extreme = outermost[dirIdx];
+                    extreme.assign(numLines, minus ? std::numeric_limits<int>::max() : -1);
+                    for (unsigned elemIdx = 0; elemIdx < numElems; ++elemIdx) {
+                        const auto ijk = cellIjk(elemIdx);
+                        auto& e = extreme[lineOf(ijk, axis)];
+                        e = minus ? std::min(e, ijk[axis]) : std::max(e, ijk[axis]);
+                    }
+                    if (minus) {
+                        comm.min(extreme.data(), static_cast<int>(extreme.size()));
+                    }
+                    else {
+                        comm.max(extreme.data(), static_cast<int>(extreme.size()));
+                    }
+                }
+            }
+
+            // The sides on which a USEFLUX sector meets its parent through a
+            // non-neighbour connection, such as a fault with throw. The FLUX
+            // file conducts heat across those connections, and their faces in
+            // this grid, which it holds no data for, would otherwise get
+            // columns conducting the same heat a second time.
+            typename FlowProblemType::template BCData<char> fluxNncSide;
+            if (this->fluxBoundary_ && (fluxData != nullptr)) {
+                fluxNncSide.resize(numElems, 0);
+                const int nx = fluxData->header.parentNx;
+                const int ny = fluxData->header.parentNy;
+                const auto parentIjk = [nx, ny](const int cell)
+                { return std::array<int, 3>{cell % nx, (cell / nx) % ny, cell / (nx * ny)}; };
+                for (const auto& face : this->fluxBoundary_->faces()) {
+                    if (!face.isNnc || (face.interiorActiveCell < 0) || (face.exteriorGlobalCell < 0)) {
+                        continue;
+                    }
+                    const auto in = parentIjk(face.interiorGlobalCell);
+                    const auto ex = parentIjk(face.exteriorGlobalCell);
+                    const auto mark = [&fluxNncSide, &face](const FaceDir::DirEnum side)
+                    { fluxNncSide(side)[face.interiorActiveCell] = 1; };
+                    if (ex[0] != in[0]) {
+                        mark(ex[0] > in[0] ? FaceDir::XPlus : FaceDir::XMinus);
+                    }
+                    if (ex[1] != in[1]) {
+                        mark(ex[1] > in[1] ? FaceDir::YPlus : FaceDir::YMinus);
+                    }
+                    if ((ex[0] == in[0]) && (ex[1] == in[1]) && (ex[2] != in[2])) {
+                        mark(ex[2] > in[2] ? FaceDir::ZPlus : FaceDir::ZMinus);
+                    }
+                }
+            }
+
+            std::size_t leftInterior = 0;
+            std::size_t leftAtFluxNnc = 0;
 
             for (const auto& elem : elements(gridView)) {
                 const auto elemIdx = static_cast<unsigned>(elementMapper.index(elem));
@@ -3189,6 +3280,22 @@ protected:
                     if (flux ? !fluxColumns : (std::find(dirs.begin(), dirs.end(), dir) == dirs.end())) {
                         continue;
                     }
+                    const bool interior = elem.partitionType() == Dune::InteriorEntity;
+                    // On a side where the sector meets its parent through an
+                    // NNC, the FLUX file conducts the heat, whatever kind of
+                    // face this one is.
+                    if (!fluxNncSide.data[0].empty() && fluxNncSide(dir)[elemIdx]) {
+                        leftAtFluxNnc += interior;
+                        continue;
+                    }
+                    if (!flux && !interiorFaces) {
+                        const auto ijk = cellIjk(elemIdx);
+                        const int dirIdx = FaceDir::ToIntersectionIndex(dir);
+                        if (ijk[dirIdx / 2] != outermost[dirIdx][lineOf(ijk, dirIdx / 2)]) {
+                            leftInterior += interior;
+                            continue;
+                        }
+                    }
                     const auto pos = halfTrans.find({elemIdx, thisOrdinal});
                     if ((pos == halfTrans.end()) || !(pos->second > 0.0)) {
                         continue;
@@ -3200,7 +3307,6 @@ protected:
                 }
             }
 
-            const auto& comm = gridView.comm();
             std::array<std::size_t, 7> counts{};   // per direction, then USEFLUX faces
             for (const auto& face : this->heatLossFaces_) {
                 if (face.interior) {
@@ -3227,6 +3333,16 @@ protected:
                 }
                 OpmLog::info(fmt::format("Heat-loss columns behind {} boundary faces ({})", total, perDirection));
             }
+            leftInterior = comm.sum(leftInterior);
+            leftAtFluxNnc = comm.sum(leftAtFluxNnc);
+            if (leftInterior > 0) {
+                OpmLog::info(fmt::format("Heat-loss columns: {} faces towards inactive cells inside the grid "
+                                         "left without (--heat-loss-interior-faces)", leftInterior));
+            }
+            if (leftAtFluxNnc > 0) {
+                OpmLog::info(fmt::format("Heat-loss columns: {} faces where the sector meets its parent through "
+                                         "a non-neighbour connection left without", leftAtFluxNnc));
+            }
 
             if (!this->heatLossFaces_.empty()) {
                 this->heatLossActive_.assign(this->heatLossFaces_.size(), 1);
@@ -3248,12 +3364,53 @@ protected:
         return this->model().intensiveQuantities(cell, /*timeIdx=*/0);
     }
 
+    //! \brief A cell's total thermal conductivity [W/(m K)] at its state in
+    //!        \p intQuants, as the energy equation sees it.
+    double heatLossCellConductivity_([[maybe_unused]] const unsigned cell,
+                                     [[maybe_unused]] const IntensiveQuantities& intQuants) const
+    {
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            return getValue(intQuants.totalThermalConductivity());
+        }
+        else if constexpr (energyModuleType == EnergyModules::SequentialImplicitThermal) {
+            // The sequential temperature model keeps its own thermal state.
+            return this->temperatureModel_.thermalProperties(cell).first;
+        }
+        else {
+            return 0.0;
+        }
+    }
+
+    //! \brief A cell's bulk heat capacity [J/(m3 K)] now: the temperature
+    //!        derivative of the energy it stores per unit volume.
+    double heatLossCellHeatCapacity_([[maybe_unused]] const unsigned cell,
+                                     [[maybe_unused]] const IntensiveQuantities& intQuants) const
+    {
+        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+            using Evaluation = GetPropType<TypeTag, Properties::Evaluation>;
+            const auto& fs = intQuants.fluidState();
+            Evaluation storage = intQuants.rockFraction() * intQuants.rockInternalEnergy();
+            for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+                if (FluidSystem::phaseIsActive(phaseIdx)) {
+                    storage += intQuants.porosity() * fs.saturation(phaseIdx)
+                        * fs.density(phaseIdx) * fs.internalEnergy(phaseIdx);
+                }
+            }
+            return storage.derivative(Indices::temperatureIdx);
+        }
+        else if constexpr (energyModuleType == EnergyModules::SequentialImplicitThermal) {
+            return this->temperatureModel_.thermalProperties(cell).second;
+        }
+        else {
+            return 0.0;
+        }
+    }
+
     //! \brief Add the columns, with properties from the boundary cells' state
     //!        at the start of the run unless given.
     void buildHeatLossColumns_()
     {
-        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
-            using Evaluation = GetPropType<TypeTag, Properties::Evaluation>;
+        if constexpr (heatLossEnergy_) {
             const auto& schedule = this->simulator().vanguard().schedule();
             const double duration = schedule.seconds(schedule.size() - 1);
             const Scalar givenConductivity = Parameters::Get<Parameters::HeatLossThermalConductivity<Scalar>>();
@@ -3267,20 +3424,9 @@ protected:
             for (std::size_t faceIdx = 0; faceIdx < this->heatLossFaces_.size(); ++faceIdx) {
                 const auto& face = this->heatLossFaces_[faceIdx];
                 const auto& intQuants = this->heatLossIntensiveQuantities_(face.cell);
-                const auto& fs = intQuants.fluidState();
-                const double cellConductivity = getValue(intQuants.totalThermalConductivity());
+                const double cellConductivity = this->heatLossCellConductivity_(face.cell, intQuants);
                 this->heatLossStepConductivity_[faceIdx] = cellConductivity;
-
-                // The bulk heat capacity: the temperature derivative of the
-                // energy the cell stores per unit volume.
-                Evaluation storage = intQuants.rockFraction() * intQuants.rockInternalEnergy();
-                for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
-                    if (FluidSystem::phaseIsActive(phaseIdx)) {
-                        storage += intQuants.porosity() * fs.saturation(phaseIdx)
-                            * fs.density(phaseIdx) * fs.internalEnergy(phaseIdx);
-                    }
-                }
-                const double cellCapacity = storage.derivative(Indices::temperatureIdx);
+                const double cellCapacity = this->heatLossCellHeatCapacity_(face.cell, intQuants);
 
                 HeatLossColumns::Column column;
                 column.area = face.area;
@@ -3322,7 +3468,7 @@ protected:
         if (!this->heatLossColumns_) {
             return;
         }
-        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+        if constexpr (heatLossEnergy_) {
             if (!this->heatLossColumnsBuilt_) {
                 this->buildHeatLossColumns_();
             }
@@ -3332,7 +3478,7 @@ protected:
                 // The cell's conductivity now, or as in the last step if the
                 // intensive quantities are not at hand.
                 if (const auto* intQuants = this->model().cachedIntensiveQuantities(face.cell, /*timeIdx=*/0)) {
-                    this->heatLossStepConductivity_[column] = getValue(intQuants->totalThermalConductivity());
+                    this->heatLossStepConductivity_[column] = this->heatLossCellConductivity_(face.cell, *intQuants);
                 }
                 const double conductivity = this->heatLossStepConductivity_[column];
                 // Where the deck opens the face to flow, its own boundary
@@ -3355,7 +3501,7 @@ protected:
         if (!this->heatLossColumns_ || !this->heatLossColumnsBuilt_) {
             return;
         }
-        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+        if constexpr (heatLossEnergy_) {
             const double dt = this->simulator().timeStepSize();
             for (std::size_t column = 0; column < this->heatLossFaces_.size(); ++column) {
                 const auto& face = this->heatLossFaces_[column];
@@ -3364,9 +3510,9 @@ protected:
                 const double halfTrans = (stepConductivity > 0.0)
                     ? this->heatLossColumns_->conductance(column) / stepConductivity
                     : 0.0;
-                // As the flow equations had it: out of the cell, into the column.
+                // As the energy equation had it: out of the cell, into the column.
                 const double rate = !this->heatLossActive_[column] ? 0.0
-                    : getValue(intQuants.totalThermalConductivity()) * halfTrans
+                    : this->heatLossCellConductivity_(face.cell, intQuants) * halfTrans
                     * (getValue(intQuants.fluidState().temperature(/*phaseIdx=*/0))
                        - this->heatLossColumns_->exteriorTemperature(column));
                 this->heatLossColumns_->finishStep(column, dt, rate);
@@ -3405,7 +3551,7 @@ protected:
     //!        exterior is only approximated.
     void checkFluxBoundaryTemperatureDrift_() const
     {
-        if constexpr (energyModuleType == EnergyModules::FullyImplicitThermal) {
+        if constexpr (heatLossEnergy_) {
             const auto* fluxData = this->fluxBoundaryData_();
             if ((fluxData == nullptr) || !this->fluxBoundary_) {
                 return;

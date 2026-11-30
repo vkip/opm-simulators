@@ -16,6 +16,16 @@ set -euo pipefail
 # from conduction-only columns instead of the parent's temperatures, the sector
 # has to follow its parent more closely than with the exterior held at its
 # initial temperature.
+#
+# Which faces get one: with a layer of the reservoir made inactive, only the
+# outermost active cells' faces, unless asked for the faces towards the
+# inactive layer too; and in a sector meeting its parent across a fault
+# thrown a full layer, none on the sides where it meets the parent through
+# non-neighbour connections, across which the FLUX file conducts.
+#
+# With TEMP as the last argument, all of it with the sequential temperature
+# model instead of THERMAL, in 2-day steps: TEMP's splitting error in 30-day
+# steps alone is larger than the tolerances.
 
 flow_bin="$1"
 summary_bin="$2"
@@ -23,6 +33,19 @@ layers_deck="$3"
 columns_deck="$4"
 parent_deck="$5"
 sector_deck="$6"
+fault_parent_deck="$7"
+fault_sector_deck="$8"
+
+steps=()
+if [[ "${9:-}" == "TEMP" ]]; then
+    mkdir -p temp_decks
+    for name in layers_deck columns_deck parent_deck sector_deck fault_parent_deck fault_sector_deck; do
+        deck="${!name}"
+        sed 's/^THERMAL$/TEMP/' "$deck" > "temp_decks/$(basename "$deck")"
+        printf -v "$name" '%s' "$(pwd)/temp_decks/$(basename "$deck")"
+    done
+    steps=(--solver-max-time-step-in-days=2)
+fi
 
 # run <dir> <deck> <file to put next to the deck, or ""> [flow options...]
 run() {
@@ -34,7 +57,7 @@ run() {
     if [[ -n "$extra" ]]; then
         cp "$extra" "$dir/"
     fi
-    (cd "$dir" && "$flow_bin" "$(basename "$deck")" --output-dir=. "$@" > run.log 2>&1) || {
+    (cd "$dir" && "$flow_bin" "$(basename "$deck")" --output-dir=. "${steps[@]}" "$@" > run.log 2>&1) || {
         echo "check-heat-loss-columns: run of $(basename "$deck") in ${dir} failed" >&2
         tail -20 "${dir}/run.log" >&2
         exit 1
@@ -94,6 +117,31 @@ sector_keys=("BTEMP:6,5,3" "BTEMP:6,5,1" "BTEMP:7,5,3" "BTEMP:10,5,3")
 parent_values="$(values_at "parent/${parent_base}.SMSPEC" "$days" "${sector_keys[@]}")"
 initial_worst="$(worst "$parent_values" "$(values_at "sector_initial/${sector_base}.SMSPEC" "$days" "${sector_keys[@]}")")"
 column_worst="$(worst "$parent_values" "$(values_at "sector_column/${sector_base}.SMSPEC" "$days" "${sector_keys[@]}")")"
+
+# Faces: a reservoir layer made inactive, by default and with interior faces.
+mkdir -p inactive
+sed "s/^PROPS$/EQUALS\n 'ACTNUM' 0 1 20 1 10 3 3 \/\n\/\nPROPS/" "$columns_deck" > "inactive/${columns_base}.DATA"
+run inactive_outer "inactive/${columns_base}.DATA" "" --heat-loss-faces=Z-,Z+
+run inactive_all "inactive/${columns_base}.DATA" "" --heat-loss-faces=Z-,Z+ --heat-loss-interior-faces=true
+expect_log() {
+    grep -q -F "$2" "$1" || {
+        echo "check-heat-loss-columns: expected '$2' in $1" >&2
+        grep -h 'Heat-loss columns' "$1" >&2 || true
+        exit 1
+    }
+}
+expect_log "inactive_outer/${columns_base}.PRT" "Heat-loss columns behind 400 boundary faces (Z-: 200, Z+: 200)"
+expect_log "inactive_outer/${columns_base}.PRT" "400 faces towards inactive cells inside the grid left without"
+expect_log "inactive_all/${columns_base}.PRT" "Heat-loss columns behind 800 boundary faces (Z-: 400, Z+: 400)"
+
+# Faces: a sector meeting its parent across a fault with throw.
+fault_parent_base="$(basename "$fault_parent_deck" .DATA)"
+fault_sector_base="$(basename "$fault_sector_deck" .DATA)"
+run fault_parent "$fault_parent_deck" ""
+run fault_sector "$fault_sector_deck" "fault_parent/${fault_parent_base}.FLUX" \
+    --heat-loss-faces=X-,X+ --flux-boundary-temperature=column
+expect_log "fault_sector/${fault_sector_base}.PRT" "Heat-loss columns behind 5 boundary faces (X-: 4, USEFLUX faces: 1)"
+expect_log "fault_sector/${fault_sector_base}.PRT" "3 faces where the sector meets its parent through a non-neighbour connection left without"
 
 echo "check-heat-loss-columns: vertical, columns ${columns_worst} C and no columns ${adiabatic_worst} C" \
      "off the explicit layers; lateral, columns ${column_worst} C and initial exterior" \

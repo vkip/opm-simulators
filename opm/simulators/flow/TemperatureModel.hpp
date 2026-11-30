@@ -48,6 +48,7 @@
 #include <cstddef>
 #include <memory>
 #include <limits>
+#include <utility>
 #include <set>
 #include <vector>
 
@@ -376,6 +377,30 @@ public:
             auto& ws = wellState.well(wellPtr->name());
             this->computeWellTemperature(*wellPtr, ws);
         }
+    }
+
+    /*!
+     * \brief A cell's total thermal conductivity [W/(m K)] and bulk heat
+     *        capacity [J/(m3 K)] at its current state: the temperature
+     *        derivative of the energy it stores per unit volume.
+     */
+    std::pair<Scalar, Scalar> thermalProperties(const unsigned globI) const
+    {
+        const auto& flowIntQuants = simulator_.model().intensiveQuantities(globI, /*timeIdx*/ 0);
+        IntensiveQuantitiesTemp intQuants;
+        intQuants.setFluidState(flowIntQuants.fluidState());
+        intQuants.updateTemperature_(simulator_.problem(), globI, /*timeIdx*/ 0);
+        intQuants.updateEnergyQuantities_(simulator_.problem(), globI, /*timeIdx*/ 0);
+
+        const auto poro = getValue(flowIntQuants.porosity());
+        const auto& fs = intQuants.fluidStateTemp();
+        Evaluation storage = intQuants.rockFraction() * intQuants.rockInternalEnergy();
+        for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+            if (FluidSystem::phaseIsActive(phaseIdx)) {
+                storage += poro * fs.saturation(phaseIdx) * fs.density(phaseIdx) * fs.internalEnergy(phaseIdx);
+            }
+        }
+        return {getValue(intQuants.totalThermalConductivity()), storage.derivative(/*temperature*/ 0)};
     }
 
     /*!

@@ -1,9 +1,9 @@
 # Heat-loss columns
 
-In a thermal run (`THERMAL`), the rock above and below the model, or beyond
-a sector's boundary, exchanges heat with the boundary cells by conduction.
-Without it the model's top and bottom are insulated, and cold water
-injected near them cools the reservoir there too much. Heat-loss columns
+In a thermal run (`THERMAL` or `TEMP`), the rock above and below the model,
+or beyond a sector's boundary, exchanges heat with the boundary cells by
+conduction. Without it the model's top and bottom are insulated, and cold
+water injected near them cools the reservoir there too much. Heat-loss columns
 add that rock without gridding it: a one-dimensional column of rock behind
 each chosen boundary face, along the face's normal.
 
@@ -15,27 +15,46 @@ flow_energy CASE.DATA --heat-loss-faces=Z-,Z+
 
 `--heat-loss-faces` lists the directions whose boundary faces get a column:
 `X-`, `X+`, `Y-`, `Y+`, `Z-`, `Z+` (or `I`, `J`, `K`). With depth growing
-with K, `Z-` is the top of the model and `Z+` its bottom. Every boundary face
-of the grid in those directions gets one, at the model's outer faces and
-towards inactive cells alike. A face with a BCCON boundary condition, as
-geomechanics decks have on every side, conducts through its column while
-BCPROP keeps it closed to flow (type `NONE`), and follows its own boundary
-condition otherwise. Faces with USEFLUX boundary data get a column only with
+with K, `Z-` is the top of the model and `Z+` its bottom. In each of those
+directions, the outermost active cell on every grid line gets one on its
+face: the topmost active cell of each column for `Z-`, the bottommost for
+`Z+`, and the same along the rows for the lateral directions.
+
+A face towards an inactive cell inside the grid does not get one unless
+`--heat-loss-interior-faces=true`. Where MINPV or PINCH removed a thin
+layer, the cells on either side face each other across it, and a column on
+each would stand for rock at the initial temperature where there is
+reservoir a short way off: in a cooled region with many pinch-outs, every
+one of them would warm it. (OPM does not conduct heat across the NNCs that
+join such cells either, so they exchange heat only through the fluid that
+flows between them.) Behind a thick inactive layer, a shale say, a column is
+a fair model, and the option gives one.
+
+A face with a BCCON boundary condition, as geomechanics decks have on every
+side, conducts through its column while BCPROP keeps it closed to flow (type
+`NONE`), and follows its own boundary condition otherwise. Faces with
+USEFLUX boundary data get a column only with
 `--flux-boundary-temperature=column` (see the
-[sector documentation](sector/03-technical.md#run-time-parameters)).
+[sector documentation](sector/03-technical.md#run-time-parameters)). On a
+side where a USEFLUX sector meets its parent through a non-neighbour
+connection, such as a fault with throw, no face gets one: the FLUX file
+conducts heat across those connections, and a column would conduct it a
+second time.
 
 | Parameter | Default | Meaning |
 |:--|:--|:--|
 | `--heat-loss-faces` | none | Directions of the faces that get a column. |
+| `--heat-loss-interior-faces` | false | Also the faces towards inactive cells inside the grid. |
 | `--heat-loss-column-cells` | 20 | Cells per column. |
 | `--heat-loss-column-growth` | 1.3 | Size ratio of neighbouring cells, from the face outwards. |
 | `--heat-loss-column-length` | 0 | Column length [m]; 0 for five thermal diffusion lengths over the whole schedule. |
 | `--heat-loss-thermal-conductivity` | −1 | Of the column's rock [W/(m K)]; negative for the boundary cell's. |
 | `--heat-loss-heat-capacity` | −1 | Of the column's rock [J/(m3 K)]; negative for the boundary cell's, fluids included. |
 
-The run logs the number of columns per direction and their length, and at
-every report step the heat that has gone into the rock outside the model
-(negative when the rock heats the model).
+The run logs the number of columns per direction and their length, how many
+faces it left without one and why, and at every report step the heat that
+has gone into the rock outside the model (negative when the rock heats the
+model).
 
 ## Model
 
@@ -63,16 +82,19 @@ default discretisation, the heat after ten years is 0.5 % and its rate
 (`tests/test_HeatLossColumns.cpp`). A reservoir with columns at its top and
 bottom follows the same reservoir between explicit, finely graded layers of
 its rock to within 0.05 °C, where without them its top and bottom layers end
-up to 15 °C too cold (`tests/check-heat-loss-columns.sh`).
+up to 15 °C too cold (`tests/check-heat-loss-columns.sh`). With `TEMP` in
+2-day steps, to within 0.06 °C against 17 °C; in 30-day steps `TEMP`'s own
+splitting error, the same with and without columns, is several degrees.
 
 ## Limitations
 
-* Fully implicit thermal runs (`THERMAL`) only.
+* Fully implicit (`THERMAL`) and sequential (`TEMP`) thermal runs. With
+  `TEMP` the columns join the temperature solve that follows each flow
+  step, as everything thermal does there.
 * Not restarted: a restarted run starts its columns afresh.
 * One-dimensional: no conduction along the rock outside the model, which is
   small where the cooled region is much wider than the depth the cooling
   reaches into the rock.
-* A face towards an inactive cell gets a column whatever lies beyond it:
-  where cells removed by MINPV or PINCH leave the cells on either side
-  connected by an NNC, those faces should not be given columns.
+* No columns at a USEFLUX sector's NNC faces, which have no face in the
+  sector's grid: they keep the parent's temperature.
 * Untested with the GPU assembly.

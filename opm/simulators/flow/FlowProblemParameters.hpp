@@ -116,6 +116,10 @@ struct FluxBoundaryTemperatureWarning { static constexpr Scalar value = 5.0; };
 // with a BCCON condition conducts while BCPROP keeps it closed to flow.
 struct HeatLossFaces { static constexpr auto value = ""; };
 
+// Give heat-loss columns also to faces towards inactive cells inside the grid,
+// not only to the outermost active cell's face on each grid line.
+struct HeatLossInteriorFaces { static constexpr bool value = false; };
+
 // Cells per heat-loss column, and the ratio of neighbouring cells' sizes.
 struct HeatLossColumnCells { static constexpr int value = 20; };
 template<class Scalar>
