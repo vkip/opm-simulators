@@ -139,6 +139,7 @@ are in SI units; times are in seconds from the start of the run.
 | `FLXPVTN` | INTE | faces | PVT region of the exterior cell. |
 | `FLXEXDP` | DOUB | faces | Depth of the centre of the exterior cell. |
 | `FLXEQLN` | INTE | faces | Equilibration region of the exterior cell, zero-based. |
+| `FLXTHTR` | DOUB | faces | Thermal transmissibility across the face in the parent, both half-cells in series. Written by thermal DUMPFLUX runs; make_flux does not write it. Optional. |
 | `FLXTHPR` | DOUB | n² | Threshold pressures; entry `r1*n + r2` is for flow from region r1 to r2. Optional. |
 | `FLXMINT` | DOUB | 1 | Minimum interval between boundary records the producer enforced. |
 | `FLXPSTRT` … `FLXGEFAC` | | | Parent wells, see below. Optional. |
@@ -181,7 +182,7 @@ face-major: all phases, or all values, of the first face come first.
 | `FLXMASS` | faces × phases | Component masses per second, positive into the sector. Flux mode. |
 | `FLXPRES` | faces | Exterior pressure. Pressure mode. |
 | `FLXSATW`, `FLXSATG` | faces | Exterior water and gas saturation. Pressure mode. |
-| `FLXRS`, `FLXRV`, `FLXTEMP` | faces | Exterior Rs, Rv and temperature. Pressure mode, optional. |
+| `FLXRS`, `FLXRV`, `FLXTEMP` | faces | Exterior Rs, Rv and temperature. Pressure mode, optional; the temperature is written by thermal runs, and by make_flux when the restarts hold TEMP. |
 | `FLXKR`, `FLXPC` | faces × phases | Exterior relative permeability and capillary pressure, phases in the order oil, water, gas. Pressure mode, optional. |
 | `FLXRCON` | 16 | Pore-volume weighted sums outside the region. |
 
@@ -238,11 +239,13 @@ matched are reported, since whatever crossed them would be lost.
 ### Choosing the record
 
 Before every time step, `refreshFluxBoundaryRecord_()` selects the record
-covering the start of the step. In pressure mode, the boundary state is
-interpolated linearly between that record and the previous one, evaluated at
-the end of the step, since the step is implicit. Where a step ends on a
-record's time, the recorded state is used as it is. Rates are averages over
-their interval and are not interpolated.
+covering the start of the step, whose rates the step uses. The boundary
+state is the one at the end of the step, since the step is implicit: it is
+interpolated linearly between the record covering the end of the step and
+the previous one. A step longer than the parent's sampling spans several
+records, and the end of the step is then covered by a later record than its
+start. Where a step ends on a record's time, the recorded state is used as
+it is. Rates are averages over their interval and are not interpolated.
 
 ### Flux boundary
 
@@ -278,6 +281,14 @@ with these ingredients:
   evaluated at the exterior saturations.
 * **Upstream direction.** The upstream side is decided from the
   gravity-corrected potential difference, consistently with the flux itself.
+* **Energy.** In thermal runs, fluid flowing into the sector carries the
+  enthalpy of the exterior state at the recorded temperature, `FLXTEMP`, and
+  heat is conducted across the face between that temperature and the
+  interior cell's through the parent's thermal transmissibility, `FLXTHTR`.
+  A file without `FLXTHTR`, from make_flux or from a parent without energy,
+  gets one from the boundary cell: its own half-cell in series with a mirror
+  image of it, which is exact for equal cells on both sides. A file without
+  `FLXTEMP` leaves the exterior at the interior cell's initial temperature.
 * **Threshold pressures.** If the deck has threshold pressures, the
   threshold between the interior cell's and the exterior cell's
   equilibration regions is applied across the face as across an interior
@@ -460,10 +471,10 @@ the same on every rank.
 
 ### Field pressure and rate conversion
 
-The external pore-volume weighted sums of the record covering the step are
-added to the reduced run's own sums in two places: in the rate converter that
-turns reservoir voidage rates into surface rates for wells on RESV control,
-and in the FPRFLUX summary vector. Both therefore average over the whole
+The external pore-volume weighted sums, interpolated to the end of the step
+like the boundary state, are added to the reduced run's own sums in two
+places: in the rate converter that turns reservoir voidage rates into surface
+rates for wells on RESV control, and in the FPRFLUX summary vector. Both therefore average over the whole
 parent model, while still reflecting changes inside the sector.
 
 ## FLUXALL and summary embedding
