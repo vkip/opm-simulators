@@ -358,13 +358,13 @@ void ZoltanPartitioner::connectWells(const Comm                                 
     ser.broadcast(Opm::Parallel::RootRank{0}, possibleFutureConnections);
 
     for (const auto& well : wells) {
+        // The well's cells on this process; for a well distributed over
+        // several processes this keeps the process's part in one subdomain.
         auto cellIx = std::vector<int>{};
-        auto otherProc = 0;
 
         for (const auto& conn : well.getConnections()) {
             auto locPos = g2l.find(static_cast<int>(conn.global_index()));
             if (locPos == g2l.end()) {
-                ++otherProc;
                 continue;
             }
             cellIx.push_back(locPos->second);
@@ -374,17 +374,10 @@ void ZoltanPartitioner::connectWells(const Comm                                 
             for (auto& global_index : possibleFutureConnectionSetIt->second) {
                 auto locPos = g2l.find(global_index);
                 if (locPos == g2l.end()) {
-                    ++otherProc;
                     continue;
                 }
                 cellIx.push_back(locPos->second);
             }
-        }
-
-        // A well distributed over several processes is solved in the global
-        // iterations only, so its cells need not share a subdomain.
-        if ((otherProc > 0) && !cellIx.empty()) {
-            continue;
         }
 
         // Process neighbors and get deduplicated result

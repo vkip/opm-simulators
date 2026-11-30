@@ -233,7 +233,21 @@ public:
 
     const Parallel::Communication& communication() const
     {
-        return *comm_;
+        return rank_local_ ? self_comm_ : *comm_;
+    }
+
+    /// \brief Solve the well on this process alone (NLDD subdomain solves).
+    ///
+    /// communication() then contains this process only, and the exchanges of
+    /// perforation values with the well's other processes throw.
+    void setRankLocal(const bool on) const
+    {
+        rank_local_ = on;
+    }
+
+    bool rankLocal() const
+    {
+        return rank_local_;
     }
 
     /// \brief Collectively decide which rank has first perforation.
@@ -333,6 +347,7 @@ public:
     template<class RAIterator>
     void partialSumPerfValues(RAIterator begin, RAIterator end) const
     {
+        throwIfRankLocal("partialSumPerfValues");
         commAboveBelow_->partialSumPerfValues(begin, end);
     }
 
@@ -347,6 +362,7 @@ public:
     const GlobalPerfContainerFactory<Scalar>& getGlobalPerfContainerFactory() const;
 
 private:
+    void throwIfRankLocal(const char* what) const;
 
     /// \brief Deleter that also frees custom MPI communicators
     struct DestroyComm
@@ -372,6 +388,10 @@ private:
     std::unique_ptr<CommunicateAboveBelow<Scalar>> commAboveBelow_;
 
     std::unique_ptr<GlobalPerfContainerFactory<Scalar>> globalPerfCont_;
+
+    /// \brief Whether the well is solved on this process alone, see setRankLocal()
+    mutable bool rank_local_ = false;
+    Parallel::Communication self_comm_{Dune::MPIHelper::getLocalCommunicator()};
 
     mutable std::unordered_map<int,int> active_to_local_map_; // Cache for active perforation index to local perforation index mapping
     mutable std::unordered_map<int,int> local_to_active_map_; // Cache for local perforation index to active perforation index mapping

@@ -60,16 +60,21 @@ setPrimaryVarsDomain(const int domainIdx, const std::vector<Scalar>& vars)
 template<typename Scalar, typename IndexTraits>
 void
 BlackoilWellModelNlddGeneric<Scalar, IndexTraits>::
-findWellDomains(const std::vector<const SubDomainIndices*>& domains)
+findWellDomains(const std::vector<const SubDomainIndices*>& domains,
+                const bool rank_local_distributed_wells)
 {
     // TODO: This loop nest may be slow for very large numbers of
     // domains and wells, but that has not been observed on tests so
     // far.  Using the partition vector instead would be faster if we
     // need to change.
+    this->rank_local_wells_.clear();
     for (const auto& wellPtr : genWellModel_.genericWells()) {
         // The subdomain solves are not synchronised across processes, and a
-        // distributed well's equations need its processes together.
-        if (wellPtr->parallelWellInfo().communication().size() > 1) {
+        // distributed well's equations need its processes together, unless
+        // each process solves its part on its own.
+        const bool distributed = wellPtr->parallelWellInfo().communication().size() > 1;
+        if (distributed && (wellPtr->cells().empty() || !rank_local_distributed_wells
+                            || !wellPtr->supportsRankLocalSolve())) {
             this->well_domain_[wellPtr->name()] = globalOnlyDomain;
             continue;
         }
@@ -83,17 +88,17 @@ findWellDomains(const std::vector<const SubDomainIndices*>& domains)
             };
 
             if (cell_present(first_well_cell)) {
-                // Assuming that if the first well cell is found in a domain,
-                // then all of that well's cells are in that same domain.
-                this->well_domain_[wellPtr->name()] = domain->index;
-
-                // Verify that all of that well's cells are in that same domain.
-                for (int well_cell : wellPtr->cells()) {
-                    if (! cell_present(well_cell)) {
-                        OPM_THROW(std::runtime_error,
-                                  fmt::format("Well '{}' found on multiple domains.",
-                                              wellPtr->name()));
+                if (std::ranges::all_of(wellPtr->cells(), cell_present)) {
+                    this->well_domain_[wellPtr->name()] = domain->index;
+                    if (distributed) {
+                        this->rank_local_wells_.insert(wellPtr->name());
                     }
+                } else if (distributed) {
+                    this->well_domain_[wellPtr->name()] = globalOnlyDomain;
+                } else {
+                    OPM_THROW(std::runtime_error,
+                              fmt::format("Well '{}' found on multiple domains.",
+                                          wellPtr->name()));
                 }
             }
         }
@@ -111,13 +116,15 @@ logDomains() const
     if (!this->well_domain_.empty()) {
         std::ostringstream os;
         os << "Well name      Rank      Domain (" << globalOnlyDomain
-           << ": distributed, solved in the global iterations only)\n";
+           << ": distributed, solved in the global iterations only;"
+           << " *: distributed, this process's part solved in the domain)\n";
         for (const auto& [wname, domain] : this->well_domain_) {
             const std::streamsize pad =
                 19 - static_cast<std::streamsize>(wname.size());
             os << wname
                << std::setw(pad > 0 ? pad : 0)
-               << rank << std::setw(12) << domain << '\n';
+               << rank << std::setw(12) << domain
+               << (this->isRankLocalWell(wname) ? " *" : "") << '\n';
         }
         local_log.debug(os.str());
     }
@@ -163,12 +170,13 @@ calcLocalIndices(const std::vector<const SubDomainIndices*>& domains)
 template<typename Scalar, typename IndexTraits>
 void
 BlackoilWellModelNlddGeneric<Scalar, IndexTraits>::
-calcDomains(const std::vector<const SubDomainIndices*>& domains)
+calcDomains(const std::vector<const SubDomainIndices*>& domains,
+            const bool rank_local_distributed_wells)
 {
     const Opm::Parallel::Communication& comm = genWellModel_.comm();
 
     OPM_BEGIN_PARALLEL_TRY_CATCH();
-    this->findWellDomains(domains);
+    this->findWellDomains(domains, rank_local_distributed_wells);
     OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::setupDomains(): "
                                "well found on multiple domains.", comm);
 

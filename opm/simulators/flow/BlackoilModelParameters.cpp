@@ -107,6 +107,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     nldd_relative_mobility_change_tol_ = Parameters::Get<Parameters::NlddRelativeMobilityChangeTol<Scalar>>();
     nldd_num_overlap_layers_ = Parameters::Get<Parameters::NlddNumOverlapLayers>();
     nldd_relax_on_stagnation_ = Parameters::Get<Parameters::NlddRelaxOnStagnation>();
+    nldd_rank_local_distributed_wells_ = Parameters::Get<Parameters::NlddRankLocalDistributedWells>();
     num_local_domains_ = Parameters::Get<Parameters::NumLocalDomains>();
     local_domains_partition_imbalance_ = std::max(Scalar{1.0}, Parameters::Get<Parameters::LocalDomainsPartitioningImbalance<Scalar>>());
     local_domains_partition_method_ = Parameters::Get<Parameters::LocalDomainsPartitioningMethod>();
@@ -557,6 +558,11 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("With the NLDD solver, relax the global Newton update (as on oscillation) also "
          "when the residuals after the subdomain solves stagnate, which is how a cycle "
          "between the subdomain solves and the global steps shows.");
+    Parameters::Register<Parameters::NlddRankLocalDistributedWells>
+        ("With the NLDD solver, solve each process's part of a well distributed over "
+         "several processes in its subdomain, with the other processes' part linearised "
+         "around the last global iteration (standard wells only). Otherwise distributed "
+         "wells keep their bottom-hole pressure in the subdomain solves.");
     Parameters::Register<Parameters::NumLocalDomains>
         ("Number of local domains for NLDD nonlinear solver.");
     Parameters::Register<Parameters::LocalDomainsPartitioningImbalance<Scalar>>
