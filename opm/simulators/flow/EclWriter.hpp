@@ -2705,6 +2705,11 @@ private:
                 }
                 step.rs.reserve(faces.size());
                 step.rv.reserve(faces.size());
+                if constexpr (enableEnergy) {
+                    // The exterior cell's temperature: a reduced run imposes it
+                    // across the face, for conduction and for the fluid that flows in.
+                    step.temperature.reserve(faces.size());
+                }
 
                 for (const auto& face : faces) {
                     const auto compressedExterior = vanguard.compressedIndex(face.exteriorGlobalCell);
@@ -2722,6 +2727,9 @@ private:
                         }
                         step.rs.push_back(0.0);
                         step.rv.push_back(0.0);
+                        if constexpr (enableEnergy) {
+                            step.temperature.push_back(0.0);
+                        }
                         continue;
                     }
 
@@ -2742,6 +2750,9 @@ private:
                         step.rs.push_back(0.0);
                         step.rv.push_back(0.0);
                     }
+                    if constexpr (enableEnergy) {
+                        step.temperature.push_back(getValue(fs.temperature(pressurePhaseIdx)));
+                    }
                 }
 
                 // Saturation-function state of the exterior cell. The consumer
@@ -2759,6 +2770,7 @@ private:
                 this->fluxReduceSum_(step.sgas);
                 this->fluxReduceSum_(step.rs);
                 this->fluxReduceSum_(step.rv);
+                this->fluxReduceSum_(step.temperature);
                 this->fluxReduceSum_(step.relPerm);
                 this->fluxReduceSum_(step.capPressure);
             }
