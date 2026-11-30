@@ -259,7 +259,7 @@ namespace Opm
 
         void beginRankLocalSolve(const WellStateType& well_state) override;
 
-        void endRankLocalSolve(WellStateType& well_state) override;
+        void endRankLocalSolve(const Simulator& simulator, WellStateType& well_state) override;
 
         void getScaledWellFractions(std::vector<Scalar>& scaled_fractions,
                                     DeferredLogger& deferred_logger) const override;

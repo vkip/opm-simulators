@@ -561,8 +561,9 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::NlddRankLocalDistributedWells>
         ("With the NLDD solver, solve each process's part of a well distributed over "
          "several processes in its subdomain, with the other processes' part linearised "
-         "around the last global iteration (standard wells only). Otherwise distributed "
-         "wells keep their bottom-hole pressure in the subdomain solves.");
+         "around the last global iteration (multisegment wells not in thermal or brine "
+         "runs). Otherwise distributed wells keep their bottom-hole or segment pressures "
+         "in the subdomain solves.");
     Parameters::Register<Parameters::NumLocalDomains>
         ("Number of local domains for NLDD nonlinear solver.");
     Parameters::Register<Parameters::LocalDomainsPartitioningImbalance<Scalar>>

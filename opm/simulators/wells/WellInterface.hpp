@@ -401,7 +401,7 @@ public:
         OPM_THROW(std::logic_error, "Rank-local solve not supported for well " + this->name());
     }
 
-    virtual void endRankLocalSolve(WellStateType& /*well_state*/)
+    virtual void endRankLocalSolve(const Simulator& /*simulator*/, WellStateType& /*well_state*/)
     {
         OPM_THROW(std::logic_error, "Rank-local solve not supported for well " + this->name());
     }

@@ -163,6 +163,9 @@ public:
     void setValue(const int idx, const std::array<Scalar, numWellEq>& val)
     { value_[idx] = val; }
 
+    //! \brief Set all values, segment by segment, and their evaluations.
+    void setValues(const std::vector<Scalar>& values);
+
     //! output the segments with pressure close to lower pressure limit for debugging purpose
     void outputLowLimitPressureSegments(DeferredLogger& deferred_logger) const;
 

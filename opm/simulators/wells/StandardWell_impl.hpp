@@ -2809,7 +2809,7 @@ namespace Opm
     template <typename TypeTag>
     void
     StandardWell<TypeTag>::
-    endRankLocalSolve(WellStateType& well_state)
+    endRankLocalSolve(const Simulator& /*simulator*/, WellStateType& well_state)
     {
         this->parallel_well_info_.setRankLocal(false);
         if (rank_local_ws_) {
