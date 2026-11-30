@@ -195,8 +195,9 @@ public:
     }
 
     //! \brief Give a thermal transmissibility to every face when the file has
-    //!        none (FLXTHTR): FLUX files from make_flux, or from a parent
-    //!        without energy. The writer records the array whenever any face
+    //!        none (FLXTHTR): FLUX files from a DUMPFLUX parent without
+    //!        energy, from make_flux --no-parent-grid, or older ones. The
+    //!        writer records the array whenever any face
     //!        has one, so a file holding it means its zeros, for a face whose
     //!        cells do not touch, say across a fault with throw.
     //!
