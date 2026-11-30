@@ -106,7 +106,8 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     nldd_num_initial_newton_iter_ = Parameters::Get<Parameters::NlddNumInitialNewtonIter>();
     nldd_relative_mobility_change_tol_ = Parameters::Get<Parameters::NlddRelativeMobilityChangeTol<Scalar>>();
     nldd_num_overlap_layers_ = Parameters::Get<Parameters::NlddNumOverlapLayers>();
-    nldd_distributed_wells_fixed_pressure_ = Parameters::Get<Parameters::NlddDistributedWellsFixedPressure>();
+    nldd_skip_distributed_well_domains_ = Parameters::Get<Parameters::NlddSkipDistributedWellDomains>();
+    nldd_global_step_damping_ = Parameters::Get<Parameters::NlddGlobalStepDamping<Scalar>>();
     num_local_domains_ = Parameters::Get<Parameters::NumLocalDomains>();
     local_domains_partition_imbalance_ = std::max(Scalar{1.0}, Parameters::Get<Parameters::LocalDomainsPartitioningImbalance<Scalar>>());
     local_domains_partition_method_ = Parameters::Get<Parameters::LocalDomainsPartitioningMethod>();
@@ -553,11 +554,12 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Number of layers of overlap cells added around each NLDD subdomain. "
          "Overlap cells are solved for in the local problem, but are owned by "
          "another subdomain. Overlap is not extended across MPI ranks.");
-    Parameters::Register<Parameters::NlddDistributedWellsFixedPressure>
-        ("Wells distributed over several processes are solved in the global iterations "
-         "of the NLDD solver only. In the subdomain solves they enter at fixed connection "
-         "rates by default; with this option at their fixed bottom-hole (or segment) "
-         "pressures instead, so that their inflow follows the subdomain solution.");
+    Parameters::Register<Parameters::NlddSkipDistributedWellDomains>
+        ("Do not solve the NLDD subdomains that contain connections of wells distributed "
+         "over several processes; leave them to the global iterations.");
+    Parameters::Register<Parameters::NlddGlobalStepDamping<Scalar>>
+        ("Scale the reservoir update of the global Newton step that follows the NLDD "
+         "subdomain solves by this factor (1: no damping).");
     Parameters::Register<Parameters::NumLocalDomains>
         ("Number of local domains for NLDD nonlinear solver.");
     Parameters::Register<Parameters::LocalDomainsPartitioningImbalance<Scalar>>
