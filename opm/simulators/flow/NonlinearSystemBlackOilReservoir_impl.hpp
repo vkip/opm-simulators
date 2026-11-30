@@ -310,7 +310,11 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                                                 this->residual_norms_history_.size() - 1,
                                                 isOscillate,
                                                 isStagnate);
-            if (isOscillate) {
+            // NLDD keeps only the residuals after the subdomain solves, so a cycle
+            // between them and the global steps shows as stagnation, not oscillation.
+            const bool nlddCycle = isStagnate && this->param_.nonlinear_solver_ == "nldd"
+                && this->param_.nldd_relax_on_stagnation_;
+            if (isOscillate || nlddCycle) {
                 this->current_relaxation_ -= nonlinear_solver.relaxIncrement();
                 this->current_relaxation_ = std::max(this->current_relaxation_, nonlinear_solver.relaxMax());
                 // The detector reads reservoir residual history and the response damps the
