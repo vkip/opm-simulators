@@ -40,6 +40,18 @@ namespace Opm {
 //!   the heat that actually crossed the face, so energy is conserved even if
 //!   the cell's conductivity changed during the step.
 //!
+//!   Fluid may also flow through a column (setFlow()), along it from the
+//!   face or towards it, and carry its heat: upwind and implicit within the
+//!   column, the fluid flowing in from the face at the temperature it was
+//!   given, the boundary cell's, at the start of the step when eliminating
+//!   and at its end when advancing; and from the far end at the initial
+//!   temperature. The rock stands in for whatever lies beyond the face, so
+//!   fluid that leaves the model and comes back later brings back the
+//!   temperature it left with, as far as the rock has not changed it. How
+//!   far the fluid carries a change is not known beforehand, so a column the
+//!   fluid flows out through doubles its length, continuing its cells'
+//!   growth, whenever the change reaches its far end.
+//!
 //!   All quantities are SI: m, s, K, W.
 class HeatLossColumns
 {
@@ -68,8 +80,15 @@ public:
 
     std::size_t size() const { return columns_.size(); }
 
-    //! \brief The column's description, as added.
+    //! \brief The column's description, as added, but for its length, which
+    //!        grows as fluid carries a change to its far end.
     const Column& column(std::size_t idx) const { return columns_[idx].column; }
+
+    //! \brief Fluid flowing through column \p idx over the coming step, until
+    //!        changed: its heat capacity rate [W/K], mass rate times specific
+    //!        heat, positive from the face into the column; and the
+    //!        temperature [K] it has when it enters the column from the face.
+    void setFlow(std::size_t idx, double heatCapacityRate, double inletTemperature);
 
     //! \brief Eliminate the columns for a step of length \p dt [s].
     void prepareStep(double dt);
@@ -81,11 +100,21 @@ public:
     double exteriorTemperature(std::size_t idx) const { return columns_[idx].exteriorTemperature; }
 
     //! \brief Advance column \p idx over a step of length \p dt [s], in which
-    //!        heat entered it through the face at the rate \p heatRate [W].
+    //!        heat was conducted into it through the face at the rate
+    //!        \p heatRate [W], and fluid flowed as last set.
     void finishStep(std::size_t idx, double dt, double heatRate);
 
-    //! \brief Heat that has entered column \p idx through the face [J].
+    //! \brief Heat that has entered column \p idx through the face [J],
+    //!        conducted and, relative to the initial temperature, carried by
+    //!        the fluid.
     double cumulativeHeat(std::size_t idx) const { return columns_[idx].cumulativeHeat; }
+
+    //! \brief The part of cumulativeHeat() that the fluid carried [J].
+    double cumulativeCarriedHeat(std::size_t idx) const { return columns_[idx].cumulativeCarriedHeat; }
+
+    //! \brief Heat that fluid has carried out of column \p idx at its far
+    //!        end, relative to the initial temperature [J].
+    double cumulativeOutflowHeat(std::size_t idx) const { return columns_[idx].cumulativeOutflowHeat; }
 
     //! \brief Distances of the column's cell centres from the face [m].
     std::vector<double> cellCentres(std::size_t idx) const;
@@ -106,6 +135,10 @@ private:
         double conductance = 0.0;
         double exteriorTemperature = 0.0;
         double cumulativeHeat = 0.0;
+        double cumulativeCarriedHeat = 0.0;
+        double cumulativeOutflowHeat = 0.0;
+        double flow = 0.0;                 // heat capacity rate into the column from the face [W/K]
+        double inletTemperature = 0.0;     // of the fluid flowing in from the face [K]
     };
 
     // Per unit area: the column's matrix for a step, its right hand side, and
@@ -115,6 +148,10 @@ private:
                    std::vector<double>& upper, std::vector<double>& rhs) const;
 
     static double faceConductance_(const State& state);
+
+    // Double the column's length if fluid flowing out through it has carried
+    // a change to its far end.
+    void extend_(State& state) const;
 
     Discretisation discretisation_;
     std::vector<State> columns_;

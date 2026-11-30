@@ -581,7 +581,9 @@ make_flux builds the same file from the parent's output:
     rock at rest outside the sector, see
     [heat-loss columns](../heat-loss-columns.md). The columns suit faces
     across which little fluid flows; where the sector's cold water flows out
-    and cools the rock beyond, they leave that rock too warm. Flux-mode
+    and cools the rock beyond, they leave that rock too warm, unless
+    `--heat-loss-column-advection=true` lets the fluid flow through them
+    too, which is meant for a FLUX file without temperatures. Flux-mode
     files keep the parent's temperature.
 
 `--flux-boundary-temperature-warning` (default 5 K)

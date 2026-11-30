@@ -92,8 +92,17 @@ std::size_t HeatLossColumns::addColumn(const Column& column)
     }
     state.deltaT.assign(n, 0.0);
     state.exteriorTemperature = column.initialTemperature;
+    state.inletTemperature = column.initialTemperature;
     columns_.push_back(std::move(state));
     return columns_.size() - 1;
+}
+
+void HeatLossColumns::setFlow(const std::size_t idx, const double heatCapacityRate,
+                              const double inletTemperature)
+{
+    auto& state = columns_[idx];
+    state.flow = heatCapacityRate;
+    state.inletTemperature = inletTemperature;
 }
 
 double HeatLossColumns::faceConductance_(const State& state)
@@ -136,6 +145,30 @@ void HeatLossColumns::assemble_(const State& state, const double dt, const bool 
     if (coupled) {
         diag[0] += faceConductance_(state);
     }
+
+    // Fluid flowing through, upwind: each cell takes in its upstream
+    // neighbour's temperature and passes on its own. Away from the face it
+    // comes in at the inlet temperature and leaves at the far end; towards
+    // the face it comes in at the far end at the initial temperature, which
+    // is no change, and leaves through the face.
+    const double w = state.flow / column.area;
+    if (w > 0.0) {
+        for (std::size_t j = 0; j < n; ++j) {
+            diag[j] += w;
+            if (j > 0) {
+                lower[j] -= w;
+            }
+        }
+        rhs[0] += w * (state.inletTemperature - column.initialTemperature);
+    }
+    else if (w < 0.0) {
+        for (std::size_t j = 0; j < n; ++j) {
+            diag[j] -= w;
+            if (j + 1 < n) {
+                upper[j] += w;
+            }
+        }
+    }
 }
 
 void HeatLossColumns::prepareStep(const double dt)
@@ -149,8 +182,15 @@ void HeatLossColumns::prepareStep(const double dt)
         const auto& column = state.column;
         const double g = faceConductance_(state);
         if (!(g > 0.0)) {
+            // No heat conducted, but fluid flowing out of the column through
+            // the face leaves at its first cell's temperature.
             state.conductance = 0.0;
             state.exteriorTemperature = column.initialTemperature;
+            if (state.flow < 0.0) {
+                this->assemble_(state, dt, /*coupled=*/false, lower, diag, upper, a);
+                solveTridiagonal(lower, diag, upper, a);
+                state.exteriorTemperature += a.front();
+            }
             continue;
         }
 
@@ -181,7 +221,38 @@ void HeatLossColumns::finishStep(const std::size_t idx, const double dt, const d
     rhs[0] += heatRate / state.column.area;
     solveTridiagonal(lower, diag, upper, rhs);
     state.deltaT = std::move(rhs);
-    state.cumulativeHeat += heatRate * dt;
+
+    // What the fluid brought in through the face and took out at the far
+    // end, as the upwind fluxes above had it.
+    const double carried = (state.flow > 0.0)
+        ? state.flow * (state.inletTemperature - state.column.initialTemperature)
+        : state.flow * state.deltaT.front();
+    state.cumulativeHeat += (heatRate + carried) * dt;
+    state.cumulativeCarriedHeat += carried * dt;
+    if (state.flow > 0.0) {
+        state.cumulativeOutflowHeat += state.flow * state.deltaT.back() * dt;
+        this->extend_(state);
+    }
+}
+
+void HeatLossColumns::extend_(State& state) const
+{
+    // The far end holds the initial temperature, which a change the fluid
+    // carries there, about to flow out, should not see. A hundredth of the
+    // largest change, so as not to grow for conduction's tail.
+    const auto largest = std::abs(*std::max_element(state.deltaT.begin(), state.deltaT.end(),
+                                                    [](const double a, const double b)
+                                                    { return std::abs(a) < std::abs(b); }));
+    if (!(largest > 0.0) || !(std::abs(state.deltaT.back()) > 0.01 * largest)) {
+        return;
+    }
+    const double target = 2.0 * state.column.length;
+    while (state.column.length < target) {
+        const double size = state.sizes.back() * discretisation_.growth;
+        state.sizes.push_back(size);
+        state.deltaT.push_back(0.0);
+        state.column.length += size;
+    }
 }
 
 std::vector<double> HeatLossColumns::cellCentres(const std::size_t idx) const

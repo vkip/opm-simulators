@@ -1,0 +1,139 @@
+-- Thermal parent for the heat-loss column advection test: a water-filled
+-- 30x1x3 strip, 10 m cells. Region 1 (I 1-10) is the sector. For 150 days
+-- cold water injected at I=1 flows out of the sector and cools the rock
+-- beyond its I+ face; then the wells swap, and that water comes back.
+RUNSPEC
+DIMENS
+ 30 1 3 /
+OIL
+WATER
+GAS
+DISGAS
+METRIC
+THERMAL
+START
+ 1 'JAN' 2020 /
+EQLDIMS
+ 1 1* 25 /
+TABDIMS
+ 1 1 20 20 1 20 /
+WELLDIMS
+ 2 5 1 2 /
+UNIFIN
+UNIFOUT
+GRID
+INIT
+DX
+ 90*10 /
+DY
+ 90*10 /
+DZ
+ 90*2 /
+TOPS
+ 30*2000 /
+PORO
+ 90*0.25 /
+PERMX
+ 90*200 /
+PERMY
+ 90*200 /
+PERMZ
+ 90*20 /
+THCROCK
+ 90*124.6 /
+THCWATER
+ 90*49.84 /
+THCOIL
+ 90*18.69 /
+THCGAS
+ 90*12.46 /
+EQUALS
+ 'FLUXNUM' 0 /
+ 'FLUXNUM' 1 1 10 1 1 1 3 /
+/
+DUMPFLUX
+FLUXTYPE
+ 'PRESSURE' /
+PROPS
+SPECROCK
+ 0   2146.1
+ 100 2146.1 /
+SPECHEAT
+ 0   2.219 4.1868 2.1327
+ 100 2.219 4.1868 2.1327 /
+DENSITY
+ 924.1 1026 1.034 /
+PVTW
+ 79 1.02643 3.7876e-05 0.39831 7.4714e-05 /
+PVTO
+ 3.9 10  1.102 2.86
+     605 1.062 6.83 /
+ 100.2 175 1.381 0.715
+       605 1.313 1.20 /
+/
+PVDG
+ 10  0.266 0.0108
+ 505 0.0037 0.1746 /
+ROCK
+ 277 4.22e-05 /
+SWOF
+ 0.05 0   1 0
+ 1.0  1.0 0 0 /
+SGOF
+ 0    0   1 0
+ 0.95 1.0 0 0 /
+SOLUTION
+EQUIL
+ 2000 200 1000 0 500 0 1 0 0 /
+PBVD
+ 1900 75
+ 2150 75 /
+RTEMPVD
+ 1900 90
+ 2200 90 /
+RPTRST
+ 'BASIC=2' /
+SUMMARY
+FPR
+WBHP
+/
+BTEMP
+ 10 1 2 /
+ 9 1 2 /
+ 7 1 2 /
+ 10 1 1 /
+ 11 1 2 /
+ 13 1 2 /
+/
+SCHEDULE
+WELSPECS
+ 'SEC'  'G' 1 1 1* 'WATER' /
+ 'OUT' 'G' 30 1 1* 'WATER' /
+/
+COMPDAT
+ 'SEC' 1 1 1 3 'OPEN' 2* 0.2 /
+ 'OUT' 30 1 1 3 'OPEN' 2* 0.2 /
+/
+WCONINJE
+ 'SEC' 'WATER' 'OPEN' 'RATE' 50 1* 400 /
+/
+WCONPROD
+ 'OUT' 'OPEN' 'BHP' 5* 190 /
+/
+WTEMP
+ 'SEC' 20 /
+/
+TSTEP
+ 30*5 /
+WCONPROD
+ 'SEC' 'OPEN' 'BHP' 5* 190 /
+/
+WCONINJE
+ 'OUT' 'WATER' 'OPEN' 'RATE' 50 1* 400 /
+/
+WTEMP
+ 'OUT' 90 /
+/
+TSTEP
+ 30*5 /
+END
