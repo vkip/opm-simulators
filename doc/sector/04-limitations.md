@@ -8,6 +8,16 @@
   boundary carries enthalpy and conducts heat, with the exterior temperature
   and thermal transmissibility the parent recorded.
 
+* **Estimated conduction without `FLXTHTR`.** A FLUX file from make_flux, or
+  from a parent without energy, has no thermal transmissibilities, and the
+  reduced run estimates them from its boundary cells, taking each side of a
+  cell to be wholly in contact with the parent cells beyond it. A side that
+  carries no flow is taken to be a sealed contact, which conducts in the
+  parent, since the file cannot tell it from no contact. The top and bottom
+  cells of a block thrown against the boundary, whose sides partly or
+  wholly face nothing in the parent, therefore conduct more than they did
+  there.
+
 * **One sector per reduced run.** A FLUX file describes one FLUXNUM region,
   and a reduced run covers one region. FLUXREG accepts a list of regions,
   but the boundary data only fits if together they make up the region the

@@ -301,6 +301,19 @@ with these ingredients:
   evaluated at the exterior saturations.
 * **Upstream direction.** The upstream side is decided from the
   gravity-corrected potential difference, consistently with the flux itself.
+* **Energy.** In thermal runs, fluid flowing into the sector carries the
+  enthalpy of the exterior state at the recorded temperature, `FLXTEMP`, and
+  heat is conducted across the face between that temperature and the
+  interior cell's through the parent's thermal transmissibility, `FLXTHTR`.
+  A file without `FLXTHTR`, from make_flux or from a parent without energy,
+  gets one from the boundary cell: each side of the cell conducts through its
+  own half-cell in series with a mirror image of it, which is exact for equal
+  cells on both sides, and the faces the file records on that side, across
+  non-neighbour connections included, share this in proportion to their flow
+  transmissibilities. Across a fault with throw it thus goes to the cells
+  the side actually touches. A side with no flow transmissibility at all,
+  across a sealing fault say, shares it equally. A file without `FLXTEMP`
+  leaves the exterior at the interior cell's initial temperature.
 * **Threshold pressures.** If the deck has threshold pressures, the
   threshold between the interior cell's and the exterior cell's
   equilibration regions is applied across the face as across an interior
