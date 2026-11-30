@@ -2033,8 +2033,10 @@ namespace Opm
         //
         // but for the top segment, the pressure equation will be the well control equation, and the other three will be the same.
 
-        const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
-        this->assembly_allow_cf_ = allow_cf;
+        if (!this->parallel_well_info_.rankLocal()) {
+            this->assembly_allow_cf_ = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
+        }
+        const bool allow_cf = this->assembly_allow_cf_;
 
         const int nseg = this->numberOfSegments();
 
@@ -2122,6 +2124,17 @@ namespace Opm
             } else {
                 this->linSys_.sumDistributed(this->parallel_well_info_.communication());
             }
+            remote_w0_ = this->getPrimaryVars();
+        } else if (this->parallel_well_info_.rankLocal()) {
+            if (!this->linSys_.hasRemoteContributions()) {
+                OPM_THROW(std::logic_error, "Rank-local assembly of well " + this->name()
+                          + " without an assembly over all its processes");
+            }
+            std::vector<Scalar> dw = this->getPrimaryVars();
+            for (std::size_t i = 0; i < dw.size(); ++i) {
+                dw[i] -= remote_w0_[i];
+            }
+            this->linSys_.addRemoteContributions(dw);
         }
 
         // Needed to construct the injector wellhead fluid state.
@@ -2580,6 +2593,37 @@ namespace Opm
             this->primary_variables_.setValue(ii, tmp);
         }
         return num_seg * num_eq;
+    }
+
+
+    template <typename TypeTag>
+    void
+    MultisegmentWell<TypeTag>::
+    beginRankLocalSolve(const WellStateType& well_state)
+    {
+        rank_local_ws_ = well_state.well(this->index_of_well_);
+        rank_local_pv_ = this->getPrimaryVars();
+        this->parallel_well_info_.setRankLocal(true);
+    }
+
+
+    template <typename TypeTag>
+    void
+    MultisegmentWell<TypeTag>::
+    endRankLocalSolve(const Simulator& simulator, WellStateType& well_state)
+    {
+        this->parallel_well_info_.setRankLocal(false);
+        if (rank_local_ws_) {
+            well_state.well(this->index_of_well_) = *rank_local_ws_;
+            this->primary_variables_.setValues(rank_local_pv_);
+            rank_local_ws_.reset();
+            // Segment properties and the residual are used before the next assembly, and
+            // must not differ between the well's processes.
+            this->segments_.updateUpwindingSegments(this->primary_variables_);
+            DeferredLogger local_logger;
+            computeSegmentFluidProperties(simulator, local_logger);
+            this->linSys_.resetResidual();
+        }
     }
 
 

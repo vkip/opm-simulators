@@ -156,7 +156,7 @@ endLocalSolves()
 {
     for (const auto& well : wellModel_.localNonshutWells()) {
         if (this->isRankLocalWell(well->name())) {
-            well->endRankLocalSolve(wellModel_.wellState());
+            well->endRankLocalSolve(wellModel_.simulator(), wellModel_.wellState());
         }
     }
 }
