@@ -23,6 +23,7 @@
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 #include <opm/io/eclipse/FluxFile.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -156,22 +157,30 @@ public:
         return appliedCount;
     }
 
-    //! \brief Give a thermal transmissibility to every face the file has none
-    //!        for: FLUX files from make_flux, or from a parent without energy.
-    //!        The exterior half-cell is taken as the mirror image of this run's
-    //!        boundary cell, so in series with it the face gets half the cell's
-    //!        own boundary half-cell value. Without this, conduction would run
-    //!        over the interior half-cell alone, twice the parent's for equal
-    //!        cells. NNC faces have no boundary half-cell here and are left as
-    //!        they are. Returns the number of faces filled.
+    //! \brief Give a thermal transmissibility to every face when the file has
+    //!        none (FLXTHTR): FLUX files from make_flux, or from a parent
+    //!        without energy. The writer records the array whenever any face
+    //!        has one, so a file holding it means its zeros, for a face whose
+    //!        cells do not touch, say across a fault with throw. The exterior
+    //!        half-cell is taken as the mirror image of this run's boundary
+    //!        cell, so in series with it the face gets half the cell's own
+    //!        boundary half-cell value. Without this, conduction would run over
+    //!        the interior half-cell alone, twice the parent's for equal cells.
+    //!        NNC faces have no boundary half-cell here and are left as they
+    //!        are. Returns the number of faces filled.
     template <class TransmissibilityLike, class BoundaryFaceOrdinal>
     std::size_t fillMissingThermalTransmissibilities(const TransmissibilityLike& transmissibility,
                                                      BoundaryFaceOrdinal&& boundaryFaceOrdinal)
     {
+        // Every rank holds the whole list, so all reach the same verdict.
+        if (std::any_of(this->faces_.begin(), this->faces_.end(),
+                        [](const Face& face) { return face.thermalTransmissibility > 0.0; })) {
+            return 0;
+        }
+
         std::size_t filledCount = 0;
         for (auto& face : this->faces_) {
-            if (face.isNnc || face.direction == FaceDir::Unknown || face.interiorActiveCell < 0
-                || (face.thermalTransmissibility > 0.0)) {
+            if (face.isNnc || face.direction == FaceDir::Unknown || face.interiorActiveCell < 0) {
                 continue;
             }
             const auto ordinal = boundaryFaceOrdinal(face.interiorActiveCell, face.direction);
@@ -190,15 +199,21 @@ public:
 
     //! \brief Replace the boundary thermal half transmissibility of every
     //!        recorded face with the parent's, both half-cells in series: the
-    //!        temperature imposed at the face is the exterior cell's.
+    //!        temperature imposed at the face is the exterior cell's. Where the
+    //!        file records the array, a zero is the parent's too, for cells that
+    //!        do not touch, and is imposed like any other value.
     template <class TransmissibilityLike, class BoundaryFaceOrdinal>
     std::size_t applyThermalTransmissibilityOverrides(TransmissibilityLike& transmissibility,
                                                       BoundaryFaceOrdinal&& boundaryFaceOrdinal) const
     {
+        if (std::none_of(this->faces_.begin(), this->faces_.end(),
+                         [](const Face& face) { return face.thermalTransmissibility > 0.0; })) {
+            return 0;
+        }
+
         std::size_t appliedCount = 0;
         for (const auto& face : this->faces_) {
-            if (face.isNnc || face.direction == FaceDir::Unknown || face.interiorActiveCell < 0
-                || !(face.thermalTransmissibility > 0.0)) {
+            if (face.isNnc || face.direction == FaceDir::Unknown || face.interiorActiveCell < 0) {
                 continue;
             }
             const auto ordinal = boundaryFaceOrdinal(face.interiorActiveCell, face.direction);
