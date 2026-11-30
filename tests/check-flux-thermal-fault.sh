@@ -12,10 +12,15 @@ set -euo pipefail
 # sector reproduces the parent's block temperatures. Conducting nothing across
 # the sealed connection leaves (3,1,3) 0.06 C off.
 #
-# A make_flux file has no FLXTHTR. The reduced run fills it in per side of its
+# make_flux rebuilds the parent's grid for the thermal transmissibilities and
+# the connections sealed to flow, which the parent's EGRID leaves out, so its
+# file conducts as the DUMPFLUX one does; the sector is off by what the
+# restart's single precision leaves, some thousandths of a degree, in the
+# pressures above all. Without the grid (--no-parent-grid)
+# it has neither, and the reduced run fills FLXTHTR in per side of its
 # boundary cells, which across this fault sends the heat to the cells they
-# touch, but cannot tell the sealed connection from no contact, nor the end of
-# the thrown block from a sealed contact; it follows the parent more loosely.
+# touch, but cannot tell the end of the thrown block from a sealed contact; it
+# follows the parent more loosely.
 
 flow_bin="$1"
 make_flux_bin="$2"
@@ -66,16 +71,34 @@ run_sector dump "${parent_base}.FLUX"
     for _ in $(seq 4); do echo "3*1 3*0"; done
     echo "/"
 } > fault_sector.grdecl
-"$make_flux_bin" --parent="$parent_base" --fluxnum=fault_sector.grdecl \
-                 --regions=1 --output=fault_make_flux.FLUX > fault_make_flux.log 2>&1 || {
-    echo "check-flux-thermal-fault: make_flux failed" >&2
-    cat fault_make_flux.log >&2
+make_flux() {
+    local output="$1"
+    shift
+    "$make_flux_bin" --parent="$parent_base" --fluxnum=fault_sector.grdecl \
+                     --regions=1 --output="$output" "$@" > "${output%.FLUX}.log" 2>&1 || {
+        echo "check-flux-thermal-fault: make_flux $* failed" >&2
+        cat "${output%.FLUX}.log" >&2
+        exit 1
+    }
+}
+make_flux fault_make_flux.FLUX
+grep -q "with 7 boundary faces" fault_make_flux.log || {
+    echo "check-flux-thermal-fault: make_flux did not find the sealed connection" >&2
+    tail -1 fault_make_flux.log >&2
     exit 1
 }
 run_sector made fault_make_flux.FLUX
-grep -q "4 boundary face(s) conduct" "made/${sector_base}.PRT" || {
-    echo "check-flux-thermal-fault: the make_flux sector did not fill in FLXTHTR on the expected faces" >&2
-    grep "FLXTHTR" "made/${sector_base}.PRT" >&2 || true
+if grep -q "no thermal transmissibility (FLXTHTR)" "made/${sector_base}.PRT"; then
+    echo "check-flux-thermal-fault: the make_flux file has no FLXTHTR" >&2
+    exit 1
+fi
+
+make_flux fault_make_flux_nogrid.FLUX --no-parent-grid
+run_sector nogrid fault_make_flux_nogrid.FLUX
+grep -q "4 boundary face(s) conduct" "nogrid/${sector_base}.PRT" || {
+    echo "check-flux-thermal-fault: without the parent's grid the sector did not fill in FLXTHTR" \
+         "on the expected faces" >&2
+    grep "FLXTHTR" "nogrid/${sector_base}.PRT" >&2 || true
     exit 1
 }
 
@@ -110,16 +133,23 @@ worst() {
 
 dump_worst="$(worst "dump/${sector_base}")"
 made_worst="$(worst "made/${sector_base}")"
+nogrid_worst="$(worst "nogrid/${sector_base}")"
 echo "check-flux-thermal-fault: cell (3,1,3) cooled ${cooling} C in the parent;" \
-     "sector off by ${dump_worst} C (DUMPFLUX), ${made_worst} C (make_flux)"
+     "sector off by ${dump_worst} C (DUMPFLUX), ${made_worst} C (make_flux)," \
+     "${nogrid_worst} C (make_flux --no-parent-grid)"
 
 awk -v got="$dump_worst" 'BEGIN { exit !(got >= 0 && got < 0.001) }' || {
     echo "check-flux-thermal-fault: from the DUMPFLUX file the sector's block temperatures" \
          "are up to ${dump_worst} C off the parent's, expected below 0.001" >&2
     exit 1
 }
-awk -v got="$made_worst" 'BEGIN { exit !(got >= 0 && got < 0.1) }' || {
+awk -v got="$made_worst" 'BEGIN { exit !(got >= 0 && got < 0.005) }' || {
     echo "check-flux-thermal-fault: from the make_flux file the sector's block temperatures" \
-         "are up to ${made_worst} C off the parent's, expected below 0.1" >&2
+         "are up to ${made_worst} C off the parent's, expected below 0.005" >&2
+    exit 1
+}
+awk -v got="$nogrid_worst" 'BEGIN { exit !(got >= 0 && got < 0.1) }' || {
+    echo "check-flux-thermal-fault: from the make_flux file without the parent's grid the" \
+         "sector's block temperatures are up to ${nogrid_worst} C off the parent's, expected below 0.1" >&2
     exit 1
 }

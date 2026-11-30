@@ -162,7 +162,8 @@ summary state.
 
 make_flux builds a FLUX file from the output of a parent run that was made
 without DUMPFLUX. It reads the parent's deck and its EGRID, INIT, restart and
-summary files. The sector can be selected with a FLUXNUM array in a separate
+summary files, and rebuilds the parent's grid from the deck for what those
+do not hold. The sector can be selected with a FLUXNUM array in a separate
 file, or with a box or a list of cells given on the command line. The FLUX
 file contains a boundary record at every restart step of the parent, and the
 embedded summary at every step of the parent's summary file. In pressure

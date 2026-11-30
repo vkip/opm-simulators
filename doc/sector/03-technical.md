@@ -139,7 +139,7 @@ are in SI units; times are in seconds from the start of the run.
 | `FLXPVTN` | INTE | faces | PVT region of the exterior cell. |
 | `FLXEXDP` | DOUB | faces | Depth of the centre of the exterior cell. |
 | `FLXEQLN` | INTE | faces | Equilibration region of the exterior cell, zero-based. |
-| `FLXTHTR` | DOUB | faces | Thermal transmissibility across the face in the parent, both half-cells in series. Written by thermal DUMPFLUX runs; make_flux does not write it. Optional. |
+| `FLXTHTR` | DOUB | faces | Thermal transmissibility across the face in the parent, both half-cells in series. Written by thermal DUMPFLUX runs, and by make_flux, from the parent's grid, unless `--no-parent-grid`. Optional. |
 | `FLXTHPR` | DOUB | n² | Threshold pressures; entry `r1*n + r2` is for flow from region r1 to r2. Optional. |
 | `FLXMINT` | DOUB | 1 | Minimum interval between boundary records the producer enforced. |
 | `FLXPSTRT` … `FLXGEFAC` | | | Parent wells, see below. Optional. |
@@ -287,7 +287,8 @@ with these ingredients:
   interior cell's through the parent's thermal transmissibility, `FLXTHTR`,
   whether or not anything flows across it: the parent's is geometric, and a
   fault sealed to flow conducts heat all the same.
-  A file without `FLXTHTR`, from make_flux or from a parent without energy,
+  A file without `FLXTHTR`, from a DUMPFLUX parent without energy or from
+  make_flux with `--no-parent-grid`,
   gets one from the boundary cell: each side of the cell conducts through its
   own half-cell in series with a mirror image of it, which is exact for equal
   cells on both sides, and the faces the file records on that side, across
@@ -518,6 +519,16 @@ make_flux builds the same file from the parent's output:
 * **Flux mode.** Reads the FLOWS arrays of the restart (component surface
   volumes per face, including NNCs) and multiplies them by the reference
   density. It is not available with `--fluxnum`.
+* **Faces and thermal transmissibilities.** The parent's grid is rebuilt
+  from its deck, as the simulator builds it, for the thermal
+  transmissibilities (`FLXTHTR`) and for the non-neighbour connections
+  sealed to flow, which conduct heat but which the EGRID does not list.
+  The faces are then those of a DUMPFLUX file, and `FLXTHTR` is the one a
+  thermal DUMPFLUX run would write, whether or not the parent was thermal.
+  The flow transmissibilities come from the INIT file, in single
+  precision, and for connections it does not list from the rebuilt grid.
+  `--no-parent-grid` skips the grid, which for a large model saves some
+  time and memory, and leaves both out.
 * **Threshold pressures** from the THRESHPR restart array. If the parent has
   THPRES but wrote no THRESHPR, which is the case for restarts written with
   `NORST=1`, make_flux warns, and the reduced run computes its own.

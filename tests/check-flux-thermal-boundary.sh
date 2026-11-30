@@ -12,9 +12,9 @@ set -euo pipefail
 # Without FLXTEMP the boundary is held at the initial 90 C and the sector stays
 # tens of degrees too warm.
 #
-# A make_flux file has FLXTEMP but no FLXTHTR, which the reduced run fills in
-# from its boundary cell, and records only where the parent wrote restarts, so
-# there the sector follows the parent to within the interpolation between them.
+# A make_flux file has FLXTEMP, and FLXTHTR from the parent's grid, but records
+# only where the parent wrote restarts, so there the sector follows the parent
+# to within the interpolation between them.
 #
 # A sector taking 30-day steps through the DUMPFLUX file's 2-day records needs
 # the state at the end of each step, from the record covering that end, not the
@@ -84,10 +84,10 @@ fi
     exit 1
 }
 run_sector made thermal_make_flux.FLUX
-grep -q "no thermal transmissibility (FLXTHTR)" "made/${sector_base}.PRT" || {
-    echo "check-flux-thermal-boundary: the make_flux sector did not fill in FLXTHTR" >&2
+if grep -q "no thermal transmissibility (FLXTHTR)" "made/${sector_base}.PRT"; then
+    echo "check-flux-thermal-boundary: the make_flux file has no FLXTHTR" >&2
     exit 1
-}
+fi
 
 # The block temperatures at the chosen days, one line per day.
 temps_at() {
