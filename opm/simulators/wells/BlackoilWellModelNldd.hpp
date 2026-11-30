@@ -31,6 +31,7 @@
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -53,17 +54,24 @@ public:
     const std::map<std::string, int>& well_domain() const
     { return well_domain_; }
 
+    /// Whether the well is distributed and its part on this process is solved
+    /// in a subdomain on its own (WellInterface::beginRankLocalSolve()).
+    bool isRankLocalWell(const std::string& name) const
+    { return rank_local_wells_.count(name) > 0; }
+
 protected:
     BlackoilWellModelNlddGeneric(BlackoilWellModelGeneric<Scalar, IndexTraits>& model)
         : genWellModel_(model)
     {}
 
-    void calcDomains(const std::vector<const SubDomainIndices*>& domains);
+    void calcDomains(const std::vector<const SubDomainIndices*>& domains,
+                     const bool rank_local_distributed_wells);
 
 private:
     void logDomains() const;
 
-    void findWellDomains(const std::vector<const SubDomainIndices*>& domains);
+    void findWellDomains(const std::vector<const SubDomainIndices*>& domains,
+                         const bool rank_local_distributed_wells);
 
     void calcLocalIndices(const std::vector<const SubDomainIndices*>& domains);
 
@@ -71,6 +79,9 @@ private:
 
     // Keep track of the domain of each well
     std::map<std::string, int> well_domain_{};
+
+    // Distributed wells in a subdomain
+    std::set<std::string> rank_local_wells_{};
 
     // Store the local index of the wells perforated cells in the domain
     SparseTable<int> well_local_cells_{};
@@ -113,6 +124,12 @@ public:
     void updateWellControls(const Domain& domain);
 
     void setupDomains(const std::vector<Domain>& domains);
+
+    // Before and after the subdomain solves of an NLDD iteration: the parts of
+    // distributed wells in subdomains are solved on their own in between, and
+    // afterwards return to their shared state.
+    void beginLocalSolves();
+    void endLocalSolves();
 
     // Check if well equations are converged locally.
     ConvergenceReport getWellConvergence(const Domain& domain,

@@ -134,7 +134,19 @@ public:
     unsigned int getNumBlocks() const;
 
     //! \brief Sum with off-process contribution.
+    //! \details Keeps the other processes' part of the residual and of D for
+    //!          addRemoteContributions().
     void sumDistributed(Parallel::Communication comm);
+
+    //! \brief Add the other processes' part, linearised around the last
+    //!        sumDistributed() over several processes: res += r_rem + D_rem dw, D += D_rem.
+    //! \param dw Change of the well's primary variables since then.
+    void addRemoteContributions(const std::vector<Scalar>& dw);
+
+    bool hasRemoteContributions() const
+    {
+        return remoteRes_.size() > 0;
+    }
 
     //! \brief Returns a const reference to the residual.
     const BVectorWell& residual() const
@@ -162,6 +174,10 @@ private:
 
     // residuals of the well equations
     BVectorWell resWell_;
+
+    // Other processes' part of resWell_ and duneD_ at the last sum over several processes
+    VectorBlockWellType remoteRes_;
+    DiagMatrixBlockWellType remoteD_;
 
     // several vector used in the matrix calculation
     mutable BVectorWell Bx_;

@@ -632,6 +632,7 @@ typename It::value_type
 ParallelWellInfo<Scalar>::sumPerfValues(It begin, It end) const
 {
     using V = typename It::value_type;
+    throwIfRankLocal("sumPerfValues");
     /// \todo cater for overlap later. Currently only owner
     auto local = std::accumulate(begin, end, V());
     return communication().sum(local);
@@ -653,6 +654,7 @@ T ParallelWellInfo<Scalar>::broadcastFirstPerforationValue(const T& t) const
     if (comm_->size() == 1) {
         return res;
     }
+    throwIfRankLocal("broadcastFirstPerforationValue");
     if (rankWithFirstPerf_ >= 0) {
 #ifndef NDEBUG
         assert(rankWithFirstPerf_ < comm_->size());
@@ -679,6 +681,7 @@ communicateAboveValues(Scalar zero_value,
                        const Scalar* current_values,
                        std::size_t size) const
 {
+    throwIfRankLocal("communicateAboveValues");
     return commAboveBelow_->communicateAbove(zero_value, current_values,
                                              size);
 }
@@ -688,6 +691,7 @@ std::vector<Scalar> ParallelWellInfo<Scalar>::
 communicateAboveValues(Scalar zero_value,
                        const std::vector<Scalar>& current_values) const
 {
+    throwIfRankLocal("communicateAboveValues");
     return commAboveBelow_->communicateAbove(zero_value, current_values.data(),
                                              current_values.size());
 }
@@ -698,6 +702,7 @@ communicateBelowValues(Scalar last_value,
                        const Scalar* current_values,
                        std::size_t size) const
 {
+    throwIfRankLocal("communicateBelowValues");
     return commAboveBelow_->communicateBelow(last_value, current_values,
                                              size);
 }
@@ -707,8 +712,19 @@ std::vector<Scalar> ParallelWellInfo<Scalar>::
 communicateBelowValues(Scalar last_value,
                        const std::vector<Scalar>& current_values) const
 {
+    throwIfRankLocal("communicateBelowValues");
     return commAboveBelow_->communicateBelow(last_value, current_values.data(),
                                              current_values.size());
+}
+
+template<class Scalar>
+void ParallelWellInfo<Scalar>::throwIfRankLocal(const char* what) const
+{
+    if (rank_local_ && comm_->size() > 1) {
+        OPM_THROW(std::logic_error,
+                  fmt::format("ParallelWellInfo::{} for well {} while it is solved "
+                              "on one process only", what, name_));
+    }
 }
 
 template<class Scalar>
