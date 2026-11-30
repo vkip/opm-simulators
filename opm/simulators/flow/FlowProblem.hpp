@@ -1872,7 +1872,11 @@ protected:
     //!   recorded state exactly whenever a step ends on a record's time.
     //!
     //!   Only the state is interpolated. Flux-mode mass rates are averages
-    //!   over the record's interval and stay as recorded.
+    //!   over the record's interval and stay as recorded, from the record
+    //!   covering the start of the step. The state is the one at the end of
+    //!   the step, from the record covering that end: a step longer than the
+    //!   parent's sampling spans several records, and the one covering its
+    //!   start holds a state from well before its end.
     void refreshFluxBoundaryRecord_(const double time, const double stepEnd)
     {
         const auto* data = this->fluxBoundaryData_();
@@ -1881,26 +1885,40 @@ protected:
             ? nullptr
             : FluxBoundary::selectRecordAt(*data, time);
 
-        if (!this->fluxBoundaryInterpolate_
-            || (this->fluxBoundaryActiveRecord_ == nullptr)
-            || (this->fluxBoundaryActiveRecord_ == &data->reportSteps.front())
-            || !(this->fluxBoundaryActiveRecord_->stepLength > 0.0))
-        {
+        if (!this->fluxBoundaryInterpolate_ || (this->fluxBoundaryActiveRecord_ == nullptr)) {
             return;
         }
 
-        const auto& record = *this->fluxBoundaryActiveRecord_;
-        const auto& previous = *(this->fluxBoundaryActiveRecord_ - 1);
-        const auto weight = std::clamp((stepEnd - record.startTime) / record.stepLength, 0.0, 1.0);
-        if (!(weight < 1.0)) {
+        // The first record that ends at or after the end of the step; a
+        // record covers (startTime, startTime + stepLength].
+        const auto& records = data->reportSteps;
+        const auto statePos = std::lower_bound(records.begin(), records.end(), stepEnd,
+                                               [](const auto& step, const double t)
+                                               {
+                                                   return (step.startTime + step.stepLength) < t;
+                                               });
+        const auto* stateRecord = (statePos == records.end()) ? &records.back() : &(*statePos);
+
+        const bool interpolate = (stateRecord != &records.front()) && (stateRecord->stepLength > 0.0);
+        const auto weight = interpolate
+            ? std::clamp((stepEnd - stateRecord->startTime) / stateRecord->stepLength, 0.0, 1.0)
+            : 1.0;
+        if ((stateRecord == this->fluxBoundaryActiveRecord_) && !(weight < 1.0)) {
             return;
         }
 
         auto& blended = this->fluxBoundaryBlendedRecord_;
-        blended = record;
+        blended = *this->fluxBoundaryActiveRecord_;
+        const auto* previous = interpolate ? stateRecord - 1 : nullptr;
 
-        const auto blend = [weight](std::vector<double>& values, const std::vector<double>& before)
+        const auto setState = [&blended, stateRecord, previous, weight](auto field)
         {
+            auto& values = blended.*field;
+            values = stateRecord->*field;
+            if ((previous == nullptr) || !(weight < 1.0)) {
+                return;
+            }
+            const auto& before = previous->*field;
             if (before.size() != values.size()) {
                 return;
             }
@@ -1911,15 +1929,16 @@ protected:
             }
         };
 
-        blend(blended.pressures, previous.pressures);
-        blend(blended.swat, previous.swat);
-        blend(blended.sgas, previous.sgas);
-        blend(blended.rs, previous.rs);
-        blend(blended.rv, previous.rv);
-        blend(blended.temperature, previous.temperature);
-        blend(blended.relPerm, previous.relPerm);
-        blend(blended.capPressure, previous.capPressure);
-        blend(blended.externalRegionSums, previous.externalRegionSums);
+        using Record = EclIO::FluxFile::ReportStep;
+        setState(&Record::pressures);
+        setState(&Record::swat);
+        setState(&Record::sgas);
+        setState(&Record::rs);
+        setState(&Record::rv);
+        setState(&Record::temperature);
+        setState(&Record::relPerm);
+        setState(&Record::capPressure);
+        setState(&Record::externalRegionSums);
 
         this->fluxBoundaryActiveRecord_ = &blended;
     }

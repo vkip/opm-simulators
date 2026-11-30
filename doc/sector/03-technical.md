@@ -247,11 +247,13 @@ cannot be matched are reported, since whatever crossed them would be lost.
 ### Choosing the record
 
 Before every time step, `refreshFluxBoundaryRecord_()` selects the record
-covering the start of the step. In pressure mode, the boundary state is
-interpolated linearly between that record and the previous one, evaluated at
-the end of the step, since the step is implicit. Where a step ends on a
-record's time, the recorded state is used as it is. Rates are averages over
-their interval and are not interpolated.
+covering the start of the step, whose rates the step uses. The boundary
+state is the one at the end of the step, since the step is implicit: it is
+interpolated linearly between the record covering the end of the step and
+the previous one. A step longer than the parent's sampling spans several
+records, and the end of the step is then covered by a later record than its
+start. Where a step ends on a record's time, the recorded state is used as
+it is. Rates are averages over their interval and are not interpolated.
 
 Past the last record the boundary is held at that record, and the parent's
 summary vectors at their last sample. `checkFluxBoundaryCoverage_()`, called
@@ -497,10 +499,10 @@ the same on every rank.
 
 ### Field pressure and rate conversion
 
-The external pore-volume weighted sums of the record covering the step are
-added to the reduced run's own sums in two places: in the rate converter that
-turns reservoir voidage rates into surface rates for wells on RESV control,
-and in the FPRFLUX summary vector. Both therefore average over the whole
+The external pore-volume weighted sums, interpolated to the end of the step
+like the boundary state, are added to the reduced run's own sums in two
+places: in the rate converter that turns reservoir voidage rates into surface
+rates for wells on RESV control, and in the FPRFLUX summary vector. Both therefore average over the whole
 parent model, while still reflecting changes inside the sector.
 
 ## FLUXALL and summary embedding
