@@ -356,6 +356,40 @@ public:
 
     void addCellRates(std::map<int, RateVector>& cellRates_) const;
 
+    //! \brief Add the connection rates of the cells accepted by cellFilter,
+    //! with their derivatives.
+    template <class CellFilter>
+    void addCellRates(std::map<int, RateVector>& cellRates,
+                      const CellFilter& cellFilter) const
+    {
+        if (!this->operability_status_.solvable) {
+            return;
+        }
+        for (int perfIdx = 0; perfIdx < this->number_of_local_perforations_; ++perfIdx) {
+            const auto cellIdx = this->cells()[perfIdx];
+            if (!cellFilter(cellIdx)) {
+                continue;
+            }
+            auto& rates = cellRates.try_emplace(cellIdx, 0.0).first->second;
+            for (auto i = 0*RateVector::dimension; i < RateVector::dimension; ++i) {
+                rates[i] += connectionRates_[perfIdx][i];
+            }
+        }
+    }
+
+    //! \brief Recompute the connection rates of the local perforations at the
+    //! current reservoir state, with the well's own variables (bhp or segment
+    //! pressures, and fractions) held fixed. Neither assembles the well
+    //! equations nor communicates, so it may be called for one process's part
+    //! of a distributed well. Returns false, leaving the rates as they are, if
+    //! not supported for this well or if it fails.
+    virtual bool updateConnectionRatesAtFixedWellState(const Simulator& /*simulator*/,
+                                                       WellStateType& /*well_state*/,
+                                                       DeferredLogger& /*deferred_logger*/)
+    {
+        return false;
+    }
+
     //! \brief Add the connection rates of the cells accepted by cellFilter
     //! as constant sources, i.e. without derivatives.
     template <class CellFilter>

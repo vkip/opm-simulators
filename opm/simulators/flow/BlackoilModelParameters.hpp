@@ -236,6 +236,7 @@ struct NlddNumInitialNewtonIter { static constexpr int value = 1; };
 template<class Scalar>
 struct NlddRelativeMobilityChangeTol { static constexpr Scalar value = 0.1; };
 struct NlddNumOverlapLayers { static constexpr int value = 1; };
+struct NlddDistributedWellsFixedPressure { static constexpr bool value = false; };
 struct NumLocalDomains { static constexpr int value = 0; };
 
 template<class Scalar>
@@ -593,6 +594,9 @@ public:
     Scalar nldd_relative_mobility_change_tol_;
     /// Number of layers of overlap cells added around each NLDD subdomain
     int nldd_num_overlap_layers_{1};
+    /// In subdomain solves, distributed wells (solved in the global iterations only)
+    /// keep their bottom-hole/segment pressures fixed instead of their rates
+    bool nldd_distributed_wells_fixed_pressure_{false};
     int num_local_domains_{0};
     Scalar local_domains_partition_imbalance_{1.03};
     std::string local_domains_partition_method_;

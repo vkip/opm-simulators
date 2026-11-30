@@ -353,8 +353,6 @@ void ZoltanPartitioner::connectWells(const Comm                                 
                                      const std::unordered_map<int, int>&            g2l,
                                      const int                                      num_neighbor_levels)
 {
-    auto distributedWells = 0;
-
     // Communicate Map to other processes, since it is only available on rank 0
     Opm::Parallel::MpiSerializer ser(comm);
     ser.broadcast(Opm::Parallel::RootRank{0}, possibleFutureConnections);
@@ -383,8 +381,9 @@ void ZoltanPartitioner::connectWells(const Comm                                 
             }
         }
 
+        // A well distributed over several processes is solved in the global
+        // iterations only, so its cells need not share a subdomain.
         if ((otherProc > 0) && !cellIx.empty()) {
-            ++distributedWells;
             continue;
         }
 
@@ -407,21 +406,6 @@ void ZoltanPartitioner::connectWells(const Comm                                 
             this->partitioner_.addVertexGroup(cellIx);
         }
     }
-
-    OPM_BEGIN_PARALLEL_TRY_CATCH()
-
-    if (distributedWells > 0) {
-        const auto* pl = (distributedWells == 1) ? "" : "s";
-
-        throw std::invalid_argument {
-            fmt::format(R"({} distributed well{} detected on rank {}.
-This is not supported in the current NLDD implementation.)",
-                        distributedWells, pl, comm.rank())
-        };
-    }
-
-    OPM_END_PARALLEL_TRY_CATCH(std::string{"ZoltanPartitioner::connectWells(): Distributed well detected. "
-                                          "This is not supported in the current NLDD implementation"}, comm)
 }
 
 template <class GridView, class Element>

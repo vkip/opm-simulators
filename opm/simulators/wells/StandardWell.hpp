@@ -248,6 +248,10 @@ namespace Opm
 
         int setPrimaryVars(typename std::vector<Scalar>::const_iterator it) override;
 
+        bool updateConnectionRatesAtFixedWellState(const Simulator& simulator,
+                                                   WellStateType& well_state,
+                                                   DeferredLogger& deferred_logger) override;
+
         void getScaledWellFractions(std::vector<Scalar>& scaled_fractions,
                                     DeferredLogger& deferred_logger) const override;
 
@@ -270,6 +274,9 @@ namespace Opm
 
     protected:
         bool regularize_;
+        // Whether the last assembly allowed crossflow (it is a decision over
+        // all the well's processes).
+        bool assembly_allow_cf_{true};
 
         // updating the well_state based on well solution dwells
         void updateWellState(const Simulator& simulator,
