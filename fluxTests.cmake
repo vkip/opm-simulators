@@ -551,6 +551,21 @@ if (BUILD_FLOW)
         -p "bash ${PROJECT_SOURCE_DIR}/tests/check-flux-boundary-interpolation.sh ${PROJECT_BINARY_DIR}/bin/flow_blackoil ${PROJECT_BINARY_DIR}/bin/make_flux ${OPM_SUMMARY_BIN} ${PROJECT_SOURCE_DIR}/tests/data/sector/TWOWELL_PARENT_SPARSE_1D.DATA ${PROJECT_SOURCE_DIR}/tests/data/sector/TWOWELL_USEFLUX_SPARSE_1D.DATA"
     )
 
+    # A thermal sector takes the parent's temperature across its boundary,
+    # from a DUMPFLUX file and from one make_flux builds out of the restarts.
+    set(_flux_thermal_boundary_result_path ${PROJECT_BINARY_DIR}/tests/results/flux/flow_energy+flux_thermal_boundary_smoke)
+    opm_add_test(flux_thermal_boundary_smoke
+      EXE_TARGET
+        flow_energy
+      DEPENDS
+        make_flux
+      DRIVER_ARGS
+        -i ${PROJECT_SOURCE_DIR}/tests/data/sector
+        -r ${_flux_thermal_boundary_result_path}
+        -f THERMAL_DUMPFLUX_PRESSURE_2D
+        -p "bash ${PROJECT_SOURCE_DIR}/tests/check-flux-thermal-boundary.sh ${PROJECT_BINARY_DIR}/bin/flow_energy ${PROJECT_BINARY_DIR}/bin/make_flux ${OPM_SUMMARY_BIN} ${PROJECT_SOURCE_DIR}/tests/data/sector/THERMAL_DUMPFLUX_PRESSURE_2D.DATA ${PROJECT_SOURCE_DIR}/tests/data/sector/THERMAL_USEFLUX_PRESSURE_2D.DATA"
+    )
+
     # A consumer must give the same answer however many ranks it runs on.
     # The NNC sector is used because it exercises both kinds of boundary
     # face, the axis-aligned ones and the one that arrives as a source term.
