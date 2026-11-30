@@ -297,10 +297,6 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
         perfTimer.reset();
         perfTimer.start();
 
-        if (this->newton_step_scale_ != 1.0) {
-            // Before the well update, so that the wells answer the scaled step.
-            x *= this->newton_step_scale_;
-        }
         this->wellModel().postSolve(x);
 
         if (this->param_.use_update_stabilization_) {
