@@ -97,6 +97,15 @@ namespace Opm {
 
 template<class FluidSystem, class Indices>
 void StandardWellPrimaryVariables<FluidSystem,Indices>::
+setValues(const std::vector<Scalar>& values)
+{
+    assert(values.size() == value_.size());
+    value_ = values;
+    setEvaluationsFromValues();
+}
+
+template<class FluidSystem, class Indices>
+void StandardWellPrimaryVariables<FluidSystem,Indices>::
 setEvaluationsFromValues()
 {
     // total number of equations/derivatives (well + reservoir)

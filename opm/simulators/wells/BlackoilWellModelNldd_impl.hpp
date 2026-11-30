@@ -117,11 +117,46 @@ assembleWellEq(const double dt,
 {
     OPM_TIMEBLOCK(assembleWellEq);
     for (const auto& well : wellModel_.localNonshutWells()) {
-        if (this->well_domain().at(well->name()) == domain.index) {
+        if (this->well_domain().at(well->name()) != domain.index) {
+            continue;
+        }
+        if (this->isRankLocalWell(well->name())) {
+            // No operability checks or well solves: they involve all the
+            // well's processes.
+            well->assembleWellEqWithoutIteration(wellModel_.simulator(),
+                                                 wellModel_.groupStateHelper(),
+                                                 dt,
+                                                 wellModel_.wellState(),
+                                                 /*solving_with_zero_rate=*/false);
+        } else {
             well->assembleWellEq(wellModel_.simulator(),
                                  dt,
                                  wellModel_.groupStateHelper(),
                                  wellModel_.wellState());
+        }
+    }
+}
+
+template<typename TypeTag>
+void
+BlackoilWellModelNldd<TypeTag>::
+beginLocalSolves()
+{
+    for (const auto& well : wellModel_.localNonshutWells()) {
+        if (this->isRankLocalWell(well->name())) {
+            well->beginRankLocalSolve(wellModel_.wellState());
+        }
+    }
+}
+
+template<typename TypeTag>
+void
+BlackoilWellModelNldd<TypeTag>::
+endLocalSolves()
+{
+    for (const auto& well : wellModel_.localNonshutWells()) {
+        if (this->isRankLocalWell(well->name())) {
+            well->endRankLocalSolve(wellModel_.wellState());
         }
     }
 }
@@ -247,8 +282,10 @@ updateWellControls(const Domain& domain)
     // Individual constraints are physical safety limits that are essential
     // for well convergence (e.g., BHP minimum prevents infeasible operating
     // points). Skipping them would cause domain convergence failures.
+    // Distributed wells keep their controls: switching involves all their processes.
     for (const auto& well : wellModel_.localNonshutWells()) {
-        if (this->well_domain().at(well->name()) == domain.index) {
+        if (this->well_domain().at(well->name()) == domain.index
+            && !this->isRankLocalWell(well->name())) {
             constexpr auto mode = WellInterface<TypeTag>::IndividualOrGroup::Individual;
             well->updateWellControl(wellModel_.simulator(),
                                     mode,
@@ -267,7 +304,7 @@ setupDomains(const std::vector<Domain>& domains)
     std::ranges::transform(domains, std::back_inserter(genDomains),
                            [](const auto& domain)
                            { return static_cast<const SubDomainIndices*>(&domain); });
-    this->calcDomains(genDomains);
+    this->calcDomains(genDomains, wellModel_.param().nldd_rank_local_distributed_wells_);
 }
 
 } // namespace Opm
