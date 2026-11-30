@@ -119,6 +119,7 @@ struct HeatLossFaces { static constexpr auto value = ""; };
 // Give heat-loss columns also to faces towards inactive cells inside the grid,
 // not only to the outermost active cell's face on each grid line.
 struct HeatLossInteriorFaces { static constexpr bool value = false; };
+struct HeatLossColumnAdvection { static constexpr bool value = false; };
 
 // Cells per heat-loss column, and the ratio of neighbouring cells' sizes.
 struct HeatLossColumnCells { static constexpr int value = 20; };

@@ -47,5 +47,39 @@ if (BUILD_FLOW)
         -f HEATLOSS_COLUMNS_3D
         -p "bash ${PROJECT_SOURCE_DIR}/tests/check-heat-loss-columns.sh ${PROJECT_BINARY_DIR}/bin/flow_blackoil_temp ${OPM_SUMMARY_BIN} ${_heat_loss_decks} TEMP"
     )
+
+    # Heat-loss columns that the fluid crossing a USEFLUX face flows through,
+    # for a sector whose parent had no temperature, against the parent run
+    # thermal: cold water flows out of the sector and comes back.
+    set(_heat_loss_advection_decks
+      ${PROJECT_SOURCE_DIR}/tests/data/heatloss/HEATLOSS_ADVECTION_PARENT_1D.DATA
+      ${PROJECT_SOURCE_DIR}/tests/data/heatloss/HEATLOSS_ADVECTION_SECTOR_1D.DATA)
+    string(REPLACE ";" " " _heat_loss_advection_decks "${_heat_loss_advection_decks}")
+
+    set(_heat_loss_advection_result_path ${PROJECT_BINARY_DIR}/tests/results/heatloss/flow_energy+heat_loss_advection)
+    opm_add_test(heat_loss_advection
+      EXE_TARGET
+        flow_energy
+      DEPENDS
+        flow_blackoil
+      DRIVER_ARGS
+        -i ${PROJECT_SOURCE_DIR}/tests/data/heatloss
+        -r ${_heat_loss_advection_result_path}
+        -f HEATLOSS_ADVECTION_PARENT_1D
+        -p "bash ${PROJECT_SOURCE_DIR}/tests/check-heat-loss-advection.sh ${PROJECT_BINARY_DIR}/bin/flow_energy ${PROJECT_BINARY_DIR}/bin/flow_blackoil ${OPM_SUMMARY_BIN} ${_heat_loss_advection_decks}"
+    )
+
+    set(_heat_loss_advection_temp_result_path ${PROJECT_BINARY_DIR}/tests/results/heatloss/flow_blackoil_temp+heat_loss_advection_temp)
+    opm_add_test(heat_loss_advection_temp
+      EXE_TARGET
+        flow_energy
+      DEPENDS
+        flow_blackoil flow_blackoil_temp
+      DRIVER_ARGS
+        -i ${PROJECT_SOURCE_DIR}/tests/data/heatloss
+        -r ${_heat_loss_advection_temp_result_path}
+        -f HEATLOSS_ADVECTION_PARENT_1D
+        -p "bash ${PROJECT_SOURCE_DIR}/tests/check-heat-loss-advection.sh ${PROJECT_BINARY_DIR}/bin/flow_blackoil_temp ${PROJECT_BINARY_DIR}/bin/flow_blackoil ${OPM_SUMMARY_BIN} ${_heat_loss_advection_decks} TEMP"
+    )
   endif()
 endif()

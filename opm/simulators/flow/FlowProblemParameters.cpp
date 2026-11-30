@@ -105,6 +105,13 @@ void registerFlowProblemParameters()
          "non-neighbour connection, such as a fault with throw, get none but "
          "from --flux-boundary-temperature=column. Fully "
          "implicit (THERMAL) and sequential (TEMP) thermal runs. Empty for none");
+    Parameters::Register<Parameters::HeatLossColumnAdvection>
+        ("With --flux-boundary-temperature=column, the fluid that crosses a USEFLUX "
+         "face flows through its heat-loss column too, carrying its heat: what flows "
+         "out of the sector heats or cools the rock beyond, and what flows back in "
+         "brings that rock's temperature. For a FLUX file without temperatures, "
+         "from a parent without them. The columns may need to be longer than the "
+         "default, see --heat-loss-column-length");
     Parameters::Register<Parameters::HeatLossInteriorFaces>
         ("Give heat-loss columns also to boundary faces towards inactive cells "
          "inside the grid, such as either side of a layer removed by MINPV or "

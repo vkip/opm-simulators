@@ -3067,6 +3067,7 @@ protected:
         bool flux = false;        //!< A USEFLUX face.
         bool interior = true;     //!< Owned by this rank.
         bool fluxSide = false;    //!< On a side the USEFLUX file has faces on.
+        Scalar depth = 0.0;       //!< Of the face's centre [m].
     };
 
     FluxBoundaryTemperatureMode fluxBoundaryTemperatureMode_ = FluxBoundaryTemperatureMode::Parent;
@@ -3078,6 +3079,7 @@ protected:
     std::vector<char> heatLossActive_;             //!< Whether each column is in use this step.
     Scalar heatLossReportedHeat_ = 0.0;            //!< Cumulative heat at the last report [J].
     bool heatLossColumnsBuilt_ = false;
+    bool heatLossAdvection_ = false;               //!< Fluid flows through the USEFLUX side columns.
 
     //! \brief The column behind a boundary face, or -1.
     int heatLossColumn_(const unsigned cell, const FaceDir::DirEnum dir) const
@@ -3178,6 +3180,11 @@ protected:
             && (this->fluxBoundaryTemperatureMode_ != FluxBoundaryTemperatureMode::Parent)) {
             OpmLog::warning("--flux-boundary-temperature applies to pressure-mode FLUX files only; "
                             "this one has rates only, which keep the parent's temperature");
+        }
+        this->heatLossAdvection_ = fluxColumns && Parameters::Get<Parameters::HeatLossColumnAdvection>();
+        if (Parameters::Get<Parameters::HeatLossColumnAdvection>() && !fluxColumns) {
+            OpmLog::warning("--heat-loss-column-advection applies with --flux-boundary-temperature=column "
+                            "and a pressure-mode FLUX file only, and is ignored");
         }
         if (dirs.empty() && !fluxColumns) {
             return;
@@ -3308,7 +3315,8 @@ protected:
                     }
                     this->heatLossFaces_.push_back({elemIdx, thisOrdinal, dir, pos->second,
                                                     static_cast<Scalar>(is.geometry().volume()), flux,
-                                                    interior, fluxSide});
+                                                    interior, fluxSide,
+                                                    static_cast<Scalar>(is.geometry().center()[dimWorld - 1])});
                     this->heatLossColumnIndex_(dir)[elemIdx] = static_cast<int>(this->heatLossFaces_.size());
                 }
             }
@@ -3501,6 +3509,85 @@ protected:
         }
     }
 
+    //! \brief The heat capacity rate [W/K] of the fluid that crossed the side
+    //!        of its cell a USEFLUX column stands behind, out of the sector
+    //!        positive: through the cell's own face there, if the FLUX file has
+    //!        it, and through the file's non-neighbour connections on that side.
+    //!        Each phase's volume rate, as the flow equations have it, times
+    //!        the density and specific heat of the state it comes from.
+    double heatLossFlowRate_(const HeatLossFace& face, const IntensiveQuantities& intQuants) const
+    {
+        double flow = 0.0;
+        if constexpr (heatLossEnergy_) {
+            const auto& fsIn = intQuants.fluidState();
+            const double cellTemperature = getValue(fsIn.temperature(/*phaseIdx=*/0));
+
+            // dh/dT over one kelvin, in the given state or at the cell's temperature.
+            const auto specificHeat = [](InitialFluidState fs, const unsigned phaseIdx)
+            {
+                const auto region = fs.pvtRegionIndex();
+                const Scalar h0 = FluidSystem::enthalpy(fs, phaseIdx, region);
+                fs.setTemperature(fs.temperature(/*phaseIdx=*/0) + 1.0);
+                return FluidSystem::enthalpy(fs, phaseIdx, region) - h0;
+            };
+            // A phase leaving the cell at the rate q [m3/s], or entering it if negative.
+            const auto add = [&](const unsigned phaseIdx, const Scalar q, const bool fromCell,
+                                 const InitialFluidState& exFs)
+            {
+                if (fromCell) {
+                    auto fs = exFs;
+                    fs.setTemperature(cellTemperature);
+                    flow += q * getValue(fsIn.density(phaseIdx)) * specificHeat(fs, phaseIdx);
+                }
+                else {
+                    flow += q * exFs.density(phaseIdx) * specificHeat(exFs, phaseIdx);
+                }
+            };
+
+            if (face.flux) {
+                using ExtensiveQuantities = GetPropType<TypeTag, Properties::ExtensiveQuantities>;
+                using Evaluation = GetPropType<TypeTag, Properties::Evaluation>;
+                const auto exFs = this->boundaryFluidState(face.cell, FaceDir::ToIntersectionIndex(face.dir));
+                std::array<short, numPhases> upIdx{};
+                std::array<short, numPhases> dnIdx{};
+                std::array<Evaluation, numPhases> volumeFlux{};
+                std::array<Evaluation, numPhases> pressureDifference{};
+                ExtensiveQuantities::calculateBoundaryGradients_(*this, face.cell, intQuants, face.boundaryFaceIdx,
+                                                                 face.area, face.depth, exFs, upIdx, dnIdx,
+                                                                 volumeFlux, pressureDifference);
+                for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+                    if (FluidSystem::phaseIsActive(phaseIdx)) {
+                        // Per unit area, out of the cell.
+                        add(phaseIdx, getValue(volumeFlux[phaseIdx]) * face.area, upIdx[phaseIdx] == 0, exFs);
+                    }
+                }
+            }
+
+            const auto* fluxData = this->fluxBoundaryData_();
+            const auto* fluxStep = this->fluxBoundaryReportStep_();
+            if ((fluxData != nullptr) && (fluxStep != nullptr) && this->fluxBoundary_) {
+                const auto& allFaces = this->fluxBoundary_->faces();
+                std::vector<int> side;
+                for (const int f : this->fluxNncFacesAt_(face.cell)) {
+                    if ((f >= 0) && (static_cast<std::size_t>(f) < allFaces.size())
+                        && (this->fluxBoundary_->side(allFaces[f]) == face.dir)) {
+                        side.push_back(f);
+                    }
+                }
+                if (!side.empty()) {
+                    const auto none = [](const auto&, const auto&) {};
+                    // q into the cell.
+                    const auto onPhase = [&](const unsigned phaseIdx, const auto& q, const bool inflow,
+                                             const auto& exFs)
+                    { add(phaseIdx, -getValue(q), !inflow, exFs); };
+                    this->forEachFluxNncPressurePhase_(face.cell, /*timeIdx=*/0, side, *fluxData, *fluxStep,
+                                                       none, onPhase, none);
+                }
+            }
+        }
+        return flow;
+    }
+
     //! \brief Advance the columns with the heat that crossed their faces.
     void finishHeatLossColumns_()
     {
@@ -3521,6 +3608,14 @@ protected:
                     : this->heatLossCellConductivity_(face.cell, intQuants) * halfTrans
                     * (getValue(intQuants.fluidState().temperature(/*phaseIdx=*/0))
                        - this->heatLossColumns_->exteriorTemperature(column));
+                // The fluid that crossed the face over the step flows through
+                // the column too, and keeps doing so into the next step.
+                if (this->heatLossAdvection_ && face.fluxSide) {
+                    const double flow = this->heatLossActive_[column]
+                        ? this->heatLossFlowRate_(face, intQuants) : 0.0;
+                    this->heatLossColumns_->setFlow(column, flow,
+                                                    getValue(intQuants.fluidState().temperature(/*phaseIdx=*/0)));
+                }
                 this->heatLossColumns_->finishStep(column, dt, rate);
                 this->heatLossLastRate_[column] = rate;
             }
@@ -3535,17 +3630,28 @@ protected:
         }
         double cumulative = 0.0;
         double rate = 0.0;
+        double carried = 0.0;
+        double longest = 0.0;
         for (std::size_t column = 0; column < this->heatLossFaces_.size(); ++column) {
             if (this->heatLossFaces_[column].interior) {
                 cumulative += this->heatLossColumns_->cumulativeHeat(column);
                 rate += this->heatLossLastRate_[column];
+                carried += this->heatLossColumns_->cumulativeCarriedHeat(column);
+                longest = std::max(longest, this->heatLossColumns_->column(column).length);
             }
         }
         const auto& comm = this->simulator().vanguard().gridView().comm();
         cumulative = comm.sum(cumulative);
         rate = comm.sum(rate);
+        if (this->heatLossAdvection_) {
+            carried = comm.sum(carried);
+            longest = comm.max(longest);
+            OpmLog::info(fmt::format("Heat-loss columns: {:.6g} GJ of the heat since the start carried by "
+                                     "the fluid flowing through them; the longest is {:.4g} m",
+                                     carried * 1.0e-9, longest));
+        }
         OpmLog::info(fmt::format("Heat-loss columns: {:.6g} GJ into the rock outside the model over the "
-                                 "report step, {:.6g} GJ since the start; {:.6g} kW at its end",
+                                 "report step, {:.6g} GJ since the start; {:.6g} kW conducted at its end",
                                  (cumulative - this->heatLossReportedHeat_) * 1.0e-9,
                                  cumulative * 1.0e-9, rate * 1.0e-3));
         this->heatLossReportedHeat_ = cumulative;
