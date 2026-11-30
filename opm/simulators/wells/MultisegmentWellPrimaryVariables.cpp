@@ -40,6 +40,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cassert>
 #include <limits>
 
 namespace Opm {
@@ -50,6 +51,17 @@ resize(const int numSegments)
 {
     value_.resize(numSegments);
     evaluation_.resize(numSegments);
+}
+
+template<class FluidSystem, class Indices>
+void MultisegmentWellPrimaryVariables<FluidSystem,Indices>::
+setValues(const std::vector<Scalar>& values)
+{
+    assert(values.size() == value_.size() * numWellEq);
+    for (std::size_t seg = 0; seg < value_.size(); ++seg) {
+        std::copy_n(values.begin() + seg * numWellEq, numWellEq, value_[seg].begin());
+    }
+    setEvaluationsFromValues();
 }
 
 template<class FluidSystem, class Indices>
