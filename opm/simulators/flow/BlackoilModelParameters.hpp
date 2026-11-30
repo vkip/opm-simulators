@@ -239,6 +239,7 @@ struct NlddNumOverlapLayers { static constexpr int value = 1; };
 struct NlddSkipDistributedWellDomains { static constexpr bool value = false; };
 template<class Scalar>
 struct NlddGlobalStepDamping { static constexpr Scalar value = 1.0; };
+struct NlddRelaxOnStagnation { static constexpr bool value = false; };
 struct NumLocalDomains { static constexpr int value = 0; };
 
 template<class Scalar>
@@ -600,6 +601,8 @@ public:
     bool nldd_skip_distributed_well_domains_{false};
     /// Scale of the reservoir update of the global Newton step after the subdomain solves
     Scalar nldd_global_step_damping_{1.0};
+    /// Relax the global step also when the NLDD iterations stagnate
+    bool nldd_relax_on_stagnation_{false};
     int num_local_domains_{0};
     Scalar local_domains_partition_imbalance_{1.03};
     std::string local_domains_partition_method_;
