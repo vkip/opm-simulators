@@ -77,23 +77,14 @@ public:
     {
         this->applyscaleadd(alpha, x, y);
     }
-
-    //! \brief As applyscaleadd(), but distributed wells only use the perforations on this
-    //! process, so that no communication is needed. Intended for use in preconditioners.
-    //! The default is applyscaleadd().
-    virtual void applyscaleaddLocal(field_type alpha, const X& x, Y& y) const
-    {
-        this->applyscaleadd(alpha, x, y);
-    }
 };
 
-//! \brief Wells supporting the two-phase (and communication-free local) operator application.
+//! \brief Wells supporting the two-phase operator application.
 template<class Well, class V>
 concept TwoPhaseApplyWell = requires(const Well& well, const V& x, V& y)
 {
     well.applyStart(x);
     well.applyFinish(y);
-    well.applyLocal(x, y);
 };
 
 template <class WellModel, class X, class Y>
@@ -179,39 +170,6 @@ public:
         // scaleAddRes_  = - C D^-1 B x
         applyFinish(x, scaleAddRes_);
         // Ax = Ax + alpha * scaleAddRes_
-        y.axpy(alpha, scaleAddRes_);
-    }
-
-    void applyscaleaddLocal(field_type alpha, const X& x, Y& y) const override
-    {
-        OPM_TIMEBLOCK(applyscaleaddLocal);
-        if (this->wellMod_.empty()) {
-            return;
-        }
-
-        if (scaleAddRes_.size() != y.size()) {
-            scaleAddRes_.resize(y.size());
-        }
-
-        scaleAddRes_ = 0.0;
-        for (const auto& well : this->wellMod_) {
-            const auto& cells = well->cells();
-            x_local_.resize(cells.size());
-            Ax_local_.resize(cells.size());
-            for (std::size_t i = 0; i < cells.size(); ++i) {
-                x_local_[i] = x[cells[i]];
-                Ax_local_[i] = 0.0;
-            }
-            // Ax_local = - C_k D^-1 B_k x_local
-            if constexpr (TwoPhaseApplyWell<std::remove_cvref_t<decltype(*well)>, X>) {
-                well->applyLocal(x_local_, Ax_local_);
-            } else {
-                well->apply(x_local_, Ax_local_);
-            }
-            for (std::size_t i = 0; i < cells.size(); ++i) {
-                scaleAddRes_[cells[i]] += Ax_local_[i];
-            }
-        }
         y.axpy(alpha, scaleAddRes_);
     }
 
@@ -321,11 +279,6 @@ public:
         y.axpy(alpha, this->scaleAddRes_);
     }
 
-    void applyscaleaddLocal(field_type alpha, const X& x, Y& y) const override
-    {
-        this->applyscaleadd(alpha, x, y);
-    }
-
     void addWellPressureEquations(PressureMatrix& jacobian,
                                   const X& weights,
                                   const bool use_well_weights,
@@ -391,13 +344,6 @@ public:
 
       // add scaled well model modification to y
       wellOper_.applyscaleadd(alpha, x, y);
-    }
-
-    //! \brief As applyscaleadd(), but distributed wells only use local perforations.
-    void applyscaleaddLocalWells(field_type alpha, const X& x, Y& y) const
-    {
-      A_.usmv(alpha, x, y);
-      wellOper_.applyscaleaddLocal(alpha, x, y);
     }
 
     const matrix_type& getmat() const override { return A_; }
@@ -500,16 +446,6 @@ public:
         ghostLastProject(y);
     }
 
-    //! \brief As applyscaleadd(), but distributed wells only use the perforations on this
-    //! process (no communication). Used for residual updates inside preconditioners.
-    void applyscaleaddLocalWells(field_type alpha, const X& x, Y& y) const
-    {
-        OPM_TIMEBLOCK(applyscaleaddLocalWells);
-        reservoirScaleAdd(alpha, x, y);
-        wellOper_.applyscaleaddLocal(alpha, x, y);
-        ghostLastProject(y);
-    }
-
     const matrix_type& getmat() const override { return A_; }
 
     const LinearOperatorExtra<X, Y>& getwellOper() const { return wellOper_; }
@@ -555,57 +491,6 @@ protected:
     const matrix_type& A_ ;
     const LinearOperatorExtra<X, Y>& wellOper_;
     std::size_t interiorSize_;
-};
-
-//! \brief Operators that can be applied with distributed wells using only local perforations.
-template<class FO>
-concept HasLocalWellsApply = requires(const FO& op,
-                                      typename FO::field_type alpha,
-                                      const typename FO::domain_type& x,
-                                      typename FO::range_type& y)
-{
-    op.applyscaleaddLocalWells(alpha, x, y);
-};
-
-/*!
-   \brief View of a well-aware operator where distributed wells are applied using only
-   the perforations on this process, i.e. with the rank-local Schur complement
-   \f$ A_k - C_k^T D^{-1} B_k \f$. It needs no well communication.
-
-   This is not the system operator, so it is only meant for use inside a (fixed, linear)
-   preconditioner, e.g. for the residual updates of the CPR smoothing steps.
- */
-template<class FO>
-class LocalWellsOperatorView
-    : public Dune::LinearOperator<typename FO::domain_type, typename FO::range_type>
-{
-public:
-    using domain_type = typename FO::domain_type;
-    using range_type = typename FO::range_type;
-    using field_type = typename FO::field_type;
-
-    explicit LocalWellsOperatorView(const FO& op)
-        : op_(op)
-    {}
-
-    void apply(const domain_type& x, range_type& y) const override
-    {
-        y = 0;
-        op_.applyscaleaddLocalWells(field_type(1), x, y);
-    }
-
-    void applyscaleadd(field_type alpha, const domain_type& x, range_type& y) const override
-    {
-        op_.applyscaleaddLocalWells(alpha, x, y);
-    }
-
-    Dune::SolverCategory::Category category() const override
-    {
-        return op_.category();
-    }
-
-private:
-    const FO& op_;
 };
 
 /*!
