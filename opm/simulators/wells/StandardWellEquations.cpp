@@ -190,18 +190,6 @@ void StandardWellEquations<Scalar, IndexTraits, numEq>::applyFinish(BVector& Ax)
 }
 
 template<typename Scalar, typename IndexTraits, int numEq>
-void StandardWellEquations<Scalar, IndexTraits, numEq>::applyLocal(const BVector& x, BVector& Ax) const
-{
-    assert(Bx_.size() == duneB_.N());
-    assert(invDrw_.size() == invDuneD_.N());
-
-    duneB_.mv(x, Bx_);
-    auto& invDBx = invDrw_;
-    invDuneD_.mv(Bx_, invDBx);
-    duneC_.mmtv(invDBx, Ax);
-}
-
-template<typename Scalar, typename IndexTraits, int numEq>
 void StandardWellEquations<Scalar, IndexTraits, numEq>::apply(BVector& r) const
 {
     assert(invDrw_.size() == invDuneD_.N());
