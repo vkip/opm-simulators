@@ -268,14 +268,8 @@ public:
     void useNetworkGroupControl(const bool on) { network_group_control_ = on; }
     void useNetworkAutochoke(const bool on) { network_autochoke_ = on; }
     void setNewtonMaxFailures(const int n) { newton_max_failures_ = n; }
-    /// See --network-newton-relaxed-retry.
-    void useNewtonRelaxedRetry(const bool on) { newton_relaxed_retry_ = on; }
-    bool newtonRelaxedRetry() const { return newton_relaxed_retry_; }
     /// See --network-newton-pin-blockers.
     void setNewtonPinBlockers(const int rounds) { newton_pin_blockers_ = rounds; }
-    /// A production solve on this rank reached the failure limit since the last clear.
-    bool newtonRetryRequested() const { return newton_retry_requested_; }
-    void clearNewtonRetryRequest() { newton_retry_requested_ = false; }
     void setNewtonMaxIterations(const int n) { newton_max_iterations_ = n; }
     /// Give the wells the solved production node pressures at once (default),
     /// rather than a step bounded by the bracketing/secant update. Injection
@@ -294,10 +288,6 @@ public:
     void useNetworkGroupRows(const bool on) { network_group_rows_ = on; }
     void useNetworkSafeguardedStep(const bool on, const Scalar share)
     { network_safeguarded_step_ = on; network_safeguard_share_ = share; }
-    /// See --network-newton-marginal-shut and --network-newton-line-search.
-    void useNewtonMarginalShut(const Scalar fraction) { newton_marginal_shut_ = fraction; }
-    void useNewtonCliffShut(const bool on) { newton_cliff_shut_ = on; }
-    void useNewtonLineSearch(const bool on) { newton_line_search_ = on; }
 
     /// What --network-newton-group-active-set decided in a production solve:
     /// each production group's control mode (NONE, FLD or the rate mode on
@@ -316,23 +306,13 @@ public:
         as_actual_rates_ = on;
         as_actual_rates_all_ = always;
     }
-    /// See --network-newton-fixed-controls, --network-newton-reopen-candidates
-    /// and --network-newton-check.
+    /// See --network-newton-fixed-controls and --network-newton-check.
     void useNewtonFixedControls(const bool on) { newton_fixed_controls_ = on; }
     void useNewtonExactTargets(const bool on) { newton_exact_targets_ = on; }
-    void useNewtonReopenCandidates(const bool on) { newton_reopen_candidates_ = on; }
     void useNewtonCheck(const bool on) { newton_check_ = on; }
     /// Fixed-control solves: solves, extra decisions, fallbacks to switching.
     std::tuple<long, long, long> newtonFixedStats() const
     { return {newton_fixed_solves_, newton_fixed_rounds_, newton_fixed_fallbacks_}; }
-
-    /// A stopped producer the last production solve lets flow on its tubing:
-    /// its water, oil and gas rates (production positive), bhp and thp.
-    struct ReopenPoint { std::array<Scalar, 3> q{}; Scalar bhp = 0.0; Scalar thp = 0.0; };
-    /// The reopen candidates (--network-newton-reopen-candidates) the solves of
-    /// the current pressure update let flow; the same on every rank.
-    std::map<std::string, ReopenPoint> takeNetworkReopens() const
-    { return std::exchange(network_reopens_, {}); }
 
     /// Largest relative difference, over this rank's producers in the last
     /// production solves, between the rates the solve's inflow lines give at
@@ -528,20 +508,15 @@ protected:
     bool network_group_rows_ = false;
     bool network_safeguarded_step_ = false;
     Scalar network_safeguard_share_ = 0.0;
-    Scalar newton_marginal_shut_ = 0.0;
-    bool newton_cliff_shut_ = false;
-    bool newton_line_search_ = false;
     bool newton_group_active_set_ = false;
     bool as_actual_rates_ = false;
     bool as_actual_rates_all_ = false;
     bool newton_fixed_controls_ = false;
     bool newton_exact_targets_ = false;
-    bool newton_reopen_candidates_ = false;
     bool newton_check_ = false;
     mutable long newton_fixed_solves_ = 0;
     mutable long newton_fixed_rounds_ = 0;
     mutable long newton_fixed_fallbacks_ = 0;
-    mutable std::map<std::string, ReopenPoint> network_reopens_;
     Scalar group_switch_tolerance_ = 0.0;
     mutable std::optional<GroupActiveSet> group_active_set_;
     /// --network-hold-dying-nodes: per production node, the pressure to hold
@@ -582,8 +557,6 @@ protected:
         std::map<std::string, Scalar> secant;
         /// --network-newton-group-active-set: what this solve decided.
         std::optional<GroupActiveSet> active_set;
-        /// --network-newton-reopen-candidates: the candidates it lets flow.
-        std::map<std::string, ReopenPoint> reopens;
     };
     mutable std::map<std::string, SolvedTree> last_production_solve_;
     /// The change of \p leaf's pressure when \p delta (network-weighted, by
@@ -623,11 +596,6 @@ protected:
     /// time step, the rest of the step uses the relaxed update (0: no limit).
     int newton_max_failures_ = 0;
     int newton_pin_blockers_ = 0;
-    bool newton_relaxed_retry_ = false;
-    mutable bool newton_retry_requested_ = false;
-    /// Start of the time step being redone with the relaxed update; every
-    /// attempt at a step starting there skips the simultaneous solve.
-    mutable std::optional<double> newton_relaxed_time_;
     int newton_max_iterations_ = 50;
     int newton_trees_attempted_ = 0;
     int newton_trees_solved_ = 0;

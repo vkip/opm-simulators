@@ -3235,8 +3235,6 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
         std::string head; std::getline(in, head);
         if (head != "production") { continue; }
         auto [fd, guess] = NetworkSolve::readProduction<double>(in, props, units);
-        // OPM_NETWORK_CLIFF shuts the wells whose thp crossing is a jump of the tubing curve.
-        fd.setCliffShut(std::getenv("OPM_NETWORK_CLIFF") != nullptr);
         auto an = fd; fd.setAnalyticJacobian(false); an.setAnalyticJacobian(true);
         auto cm = an; cm.setComplementarity(true);
         auto pn = an;
@@ -3379,7 +3377,6 @@ BOOST_AUTO_TEST_CASE(trace_production_dump)
     BOOST_REQUIRE_EQUAL(head, "production");
     auto [sys, guess] = NetworkSolve::readProduction<double>(in, props, units);
     sys.setAnalyticJacobian(true);
-    sys.setCliffShut(std::getenv("OPM_NETWORK_CLIFF") != nullptr);
 
     const int N = sys.numNodes();
     const int W = sys.numWells();

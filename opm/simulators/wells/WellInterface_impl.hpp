@@ -739,9 +739,7 @@ namespace Opm
             const Scalar bhp = well_state.well(this->index_of_well_).bhp;
             Scalar prod_limit = prod_controls.bhp_limit;
             Scalar inj_limit = inj_controls.bhp_limit;
-            // A solve at a fixed control asks whether the well flows at that control.
-            const bool has_thp = !(fixed_control && this->param_.reopen_ignore_thp_at_fixed_control_)
-                && this->wellHasTHPConstraints(summary_state);
+            const bool has_thp = this->wellHasTHPConstraints(summary_state);
             if (has_thp){
                 std::vector<Scalar> rates(this->num_conservation_quantities_);
                 if (this->isInjector()){
@@ -1268,7 +1266,6 @@ namespace Opm
                 // no intersection with ipr
                 const auto msg = fmt::format("estimateOperableBhp: Did not find operable BHP for well {}", this->name());
                 deferred_logger.debug(msg);
-                this->reopen_trial_failed_ = true;
                 // well can't operate using explicit fractions stop the well
                 // solve with zero rates
                 converged = solveWellWithZeroRate(simulator, dt, groupStateHelper, well_state);
@@ -1286,7 +1283,6 @@ namespace Opm
                     && !this->operableAgainstNetwork(simulator, groupStateHelper, summary_state, well_state)) {
                     // Operable at the node pressure as it is, but not once its own
                     // rate is on the node: opening it would only stop it again.
-                    this->reopen_trial_failed_ = true;
                     converged = solveWellWithZeroRate(simulator, dt, groupStateHelper, well_state);
                     this->stopWell();
                     this->operability_status_.use_vfpexplicit = use_vfpexplicit;
@@ -1343,7 +1339,6 @@ namespace Opm
                 simulator, dt, groupStateHelper, summary_state, well_state
             );
             if (!bhp_target.has_value()) {
-                this->reopen_trial_failed_ = true;
                 // solve with zero rate
                 // well can't operate using explicit fractions stop the well
                 converged = solveWellWithZeroRate(simulator, dt, groupStateHelper, well_state);
@@ -1360,7 +1355,6 @@ namespace Opm
                 );
                 if (this->param_.network_backpressure_operability_
                     && !this->operableAgainstNetwork(simulator, groupStateHelper, summary_state, well_state)) {
-                    this->reopen_trial_failed_ = true;
                     converged = solveWellWithZeroRate(simulator, dt, groupStateHelper, well_state);
                     this->stopWell();
                     this->operability_status_.can_obtain_bhp_with_thp_limit = false;
@@ -1471,49 +1465,6 @@ namespace Opm
                                           thp0 / unit::barsa, (*g0 - thp0) / unit::barsa,
                                           lo / unit::barsa,
                                           gl.has_value() ? gap / unit::barsa : -1.0));
-    }
-
-    template<typename TypeTag>
-    void
-    WellInterface<TypeTag>::
-    computeNetworkTrialIpr(const Simulator& simulator,
-                           const GroupStateHelperType& groupStateHelper,
-                           WellStateType& well_state)
-    {
-        const auto& summary_state = simulator.vanguard().summaryState();
-        auto& ws = well_state.well(this->index_of_well_);
-        const auto saved_ws = ws;
-        const auto saved_status = this->wellStatus_;
-        const auto saved_operability = this->operability_status_;
-        const auto saved_limit = this->getDynamicThpLimit();
-        using TrialIpr = std::pair<std::vector<Scalar>, std::vector<Scalar>>;
-        std::optional<TrialIpr> trial;
-        int flows = 0;
-        try {
-            const Scalar thp0 = this->getTHPConstraint(summary_state);
-            this->setDynamicThpLimit(std::max(Scalar{0.25} * thp0, Scalar{1} * unit::barsa));
-            this->openWell();
-            this->operability_status_.use_vfpexplicit = true;
-            if (estimateOperableBhp(simulator, simulator.timeStepSize(), groupStateHelper,
-                                    summary_state, well_state).has_value()) {
-                trial = TrialIpr{ws.implicit_ipr_a, ws.implicit_ipr_b};
-                flows = 1;
-            }
-        } catch (const std::exception& e) {
-            groupStateHelper.deferredLogger().debug(fmt::format("    {}: trial inflow solve failed: {}",
-                                                                this->name(), e.what()));
-        }
-        // Every rank of a distributed well keeps the same answer.
-        const auto& well_comm = this->parallel_well_info_.communication();
-        if ((well_comm.size() > 1 ? well_comm.min(flows) : flows) == 0) {
-            trial.reset();
-        }
-        ws = saved_ws;
-        this->wellStatus_ = saved_status;
-        this->operability_status_ = saved_operability;
-        this->setDynamicThpLimit(saved_limit);
-        updatePrimaryVariables(groupStateHelper);
-        this->setNetworkTrialIpr(std::move(trial));
     }
 
     template<typename TypeTag>
@@ -1916,7 +1867,6 @@ namespace Opm
         // only use inner well iterations for the first newton iterations.
         const auto& iterCtx = simulator.problem().iterationContext();
         if (iterCtx.shouldRunInnerWellIterations(this->param_.max_niter_inner_well_iter_)) {
-            this->reopen_trial_failed_ = false;
             const auto& ws = well_state.well(this->indexOfWell());
             const bool nonzero_rate_original =
                 std::any_of(ws.surface_rates.begin(),
@@ -1956,12 +1906,7 @@ namespace Opm
 
             if (converged) {
                 const bool zero_target = this->wellUnderZeroRateTarget(groupStateHelper);
-                if (this->wellIsStopped() && !zero_target && nonzero_rate_original
-                    && this->param_.keep_stopped_after_failed_reopen_ && this->reopen_trial_failed_) {
-                    // Its re-open trial in this solve found no operable point; re-opening it
-                    // would only repeat the trial in the next iteration.
-                    deferred_logger.debug("    " + this->name() + " is kept stopped: its re-open trial failed");
-                } else if (this->wellIsStopped() && !zero_target && nonzero_rate_original) {
+                if (this->wellIsStopped() && !zero_target && nonzero_rate_original) {
                     // Well had non-zero rate, but was stopped during local well-solve. We re-open the well
                     // for the next global iteration, but if the zero rate persists, it will be stopped.
                     // This logic is introduced to prevent/ameliorate stopped/revived oscillations
