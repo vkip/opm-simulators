@@ -299,11 +299,10 @@ template<class Scalar> class WellContributions;
                                     DeferredLogger& deferred_logger,
                                     const int reportStepIdx);
 
-            /// --network-newton-late-group-checks / --network-newton-late-group-switch:
-            /// what to do, past the network's balancing window, about production
-            /// groups over a rate target. Collective.
-            enum class LateGroupAction { None, Balance, Handed };
-            LateGroupAction lateGroupCheck_(int reportStepIdx, DeferredLogger& deferred_logger);
+            /// --network-newton-late-group-switch: whether production groups over a
+            /// rate target when the Newton iterations converged are handed over to
+            /// the usual group control now. Collective.
+            bool lateGroupCheck_(int reportStepIdx, DeferredLogger& deferred_logger);
 
             /// Production groups whose rate exceeds a rate target by more than
             /// \p tolerance; \p over describes them. Collective.
@@ -655,8 +654,6 @@ template<class Scalar> class WellContributions;
             bool network_balanced_{true};
             // The network update whose group active set was last applied.
             int applied_active_set_update_{-1};
-            // Late group checks taken in the current time step attempt (time, dt, count).
-            std::tuple<double, double, int> late_group_checks_{-1.0, -1.0, 0};
             // Groups handed to the usual group control past the balancing window in this attempt.
             std::set<std::string> late_switched_groups_{};
             // Groups over target when the Newton iterations converged, to hand over next iteration.
