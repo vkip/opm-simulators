@@ -152,9 +152,6 @@ public:
         /// share at a multiplier of one: its group target, in the pool's mode.
         int pool = -1;
         Scalar pool_guide = 0.0;
-        /// A stopped well offered for reopening on a trial inflow: shut unless
-        /// its tubing lifts at its node pressure.
-        bool candidate = false;
     };
 
     ProductionSystem(const VFPProdProperties<Scalar>& props, const UnitSystem& units)
@@ -466,8 +463,6 @@ public:
         cmpl_alive_p_.assign(wells_.size(), std::numeric_limits<Scalar>::max());
         cmpl_decided_ = false;
         controls_fixed_now_ = false;
-        marginal_.clear();
-        cliff_.clear();
         controls_.assign(wells_.size(), Control::Thp);
         for (std::size_t w = 0; w < wells_.size(); ++w) {
             if (!hasTubing(wells_[w])) {
@@ -919,7 +914,6 @@ public:
         }
 
         std::vector<Scalar> own(n), thp(n, unbounded);
-        std::vector<char> no_lift(n, 0);
         for (int w = 0; w < n; ++w) {
             const auto& well = wells_[w];
             const Scalar p_node = (well.node == 0) ? terminal_pressure_
@@ -938,8 +932,6 @@ public:
                 const Scalar found = cachedThpPotential(well, p_node);
                 if (found > Scalar{0}) {
                     thp[w] = found;
-                } else {
-                    no_lift[w] = 1;
                 }
             }
             own[w] = std::min(thp[w], ipr(well, well.cp, well.bhp_limit));
@@ -996,48 +988,12 @@ public:
                 controls_[w] = Control::OilRate;
                 continue;
             }
-            if (well.candidate && (no_lift[w] || !hasTubing(well))) {
-                changed |= (controls_[w] != Control::Shut);
-                controls_[w] = Control::Shut;
-                continue;
-            }
             // A bhp limit at or above the shut-in pressure produces nothing;
             // the Bhp row would sit the well there and report injection.
             if (!(ipr(well, well.cp, well.bhp_limit) > Scalar{0})) {
                 changed |= (controls_[w] != Control::Shut);
                 controls_[w] = Control::Shut;
                 continue;
-            }
-            if (marginal_shut_ > Scalar{0}) {
-                if (marginal_.size() != static_cast<std::size_t>(n)) {
-                    marginal_.assign(n, 0);
-                    for (int v = 0; v < n; ++v) {
-                        const auto& wv = wells_[v];
-                        const Scalar pv = wv.node == 0 ? terminal_pressure_ : x[pIdx(wv.node)];
-                        marginal_[v] = hasTubing(wv) && !wv.pinned && wv.q_start > Scalar{0}
-                            && cachedThpPotential(wv, pv) < marginal_shut_ * wv.q_start;
-                    }
-                }
-                if (marginal_[w]) {
-                    changed |= (controls_[w] != Control::Shut);
-                    controls_[w] = Control::Shut;
-                    continue;
-                }
-            }
-            if (cliff_shut_) {
-                if (cliff_.size() != static_cast<std::size_t>(n)) {
-                    cliff_.assign(n, 0);
-                    for (int v = 0; v < n; ++v) {
-                        const auto& wv = wells_[v];
-                        const Scalar pv = wv.node == 0 ? terminal_pressure_ : x[pIdx(wv.node)];
-                        cliff_[v] = hasTubing(wv) && !wv.pinned && !wv.shut && thpCliff(wv, pv);
-                    }
-                }
-                if (cliff_[w]) {
-                    changed |= (controls_[w] != Control::Shut);
-                    controls_[w] = Control::Shut;
-                    continue;
-                }
             }
             auto wanted = (thp[w] < unbounded) ? Control::Thp : Control::Bhp;
             Scalar smallest = thp[w];
@@ -1152,8 +1108,6 @@ public:
                 const Scalar found = thpPotential(well, p);
                 if (found > Scalar{0} && found < q_oil) {
                     q_oil = found;
-                } else if (well.candidate && !(found > Scalar{0})) {
-                    q_oil = 0.0;
                 }
             }
             q_oil = std::max(q_oil, Scalar{0});
@@ -1410,19 +1364,6 @@ public:
     void setComplementarity(const bool on) { complementarity_ = on; }
     bool usesComplementarity() const { return complementarity_; }
 
-    /// Shut a free well whose tubing allows less than this fraction of its
-    /// current rate (q_start) at the starting node pressure, for the whole
-    /// solve. Such a well is one the well model has just re-opened against a
-    /// node it cannot lift at; on its thp row it 2-cycles. 0 off.
-    void setMarginalShut(const Scalar fraction) { marginal_shut_ = fraction; }
-
-    /// Shut, for the whole solve, a free well whose thp crossing at the starting
-    /// node pressure is a jump of its tubing curve (liquid loading, or phases
-    /// running out along a linear inflow) and not a root: no rate satisfies its
-    /// thp row there, and the Newton bounces across the jump. The well model
-    /// stops such a well too.
-    void setCliffShut(const bool on) { cliff_shut_ = on; }
-
     /// Decide every well's control on the first iterate of a solve and keep it
     /// for the rest of that solve (finish() starts a new decision).
     void setFixedControls(const bool on) { fixed_controls_ = on; }
@@ -1445,22 +1386,6 @@ public:
         copy.fixed_controls_ = false;
         copy.controls_fixed_now_ = false;
         return copy.updateControls(x);
-    }
-
-    /// Whether the crossing thpPotential() finds at p is a jump rather than a root.
-    bool thpCliff(const Well& well, const Scalar p) const
-    {
-        const Scalar q = thpPotential(well, p);
-        if (!(q > Scalar{0}) || q == std::numeric_limits<Scalar>::max()) {
-            return false;
-        }
-        const Scalar bhp = (q - well.ipr_a[well.cp]) / well.ipr_b[well.cp];
-        std::array<Scalar, NP> qp{};
-        for (int ph = 0; ph < NP; ++ph) {
-            qp[ph] = std::max(ipr(well, ph, bhp), Scalar{0});
-        }
-        return std::abs(bhp - (tableBhp(well.vfp_table, p, qp, well.alq) - well.vfp_dp))
-            > Scalar{0.5} * unit::barsa;
     }
 
     static Scalar fb(const Scalar u, const Scalar v) { return u + v - std::sqrt(u * u + v * v); }
@@ -1723,12 +1648,8 @@ private:
     std::vector<std::array<Control, 2>> recent_;
     std::vector<char> cmpl_;            // on the complementarity row this solve
     bool cmpl_decided_ = false;
-    Scalar marginal_shut_ = 0.0;
-    bool cliff_shut_ = false;
     bool fixed_controls_ = false;
     bool controls_fixed_now_ = false;
-    std::vector<char> cliff_;           // shut by setCliffShut() this solve; empty until decided
-    std::vector<char> marginal_;        // shut by setMarginalShut() this solve; empty until decided
     /// Died during this solve -- the scan found no crossing at some iterate
     /// -- and stays shut for the rest of it. Reviving with the pressure the
     /// shut-in lowers makes a system with no fixed point.
