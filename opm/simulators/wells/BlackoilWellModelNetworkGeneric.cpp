@@ -1519,7 +1519,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         int solves = 1;
         bool settled = false;
         std::string limits_seen;
-        // --network-newton-exact-group-targets: the decided groups' targets are rows of
+        // --network-solver=newton-hybrid: the decided groups' targets are rows of
         // the solve and the limited wells take their shares at the rows' multipliers.
         // Cleared for the rest of the decision if a solve with them fails.
         bool exact = this->newton_exact_targets_;
