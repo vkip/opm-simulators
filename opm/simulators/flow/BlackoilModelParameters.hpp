@@ -168,7 +168,6 @@ struct NetworkPressureUpdateSecant { static constexpr auto value = "injection"; 
 struct NetworkSolver { static constexpr auto value = "fixedpoint"; };
 struct NetworkGroupControl { static constexpr bool value = false; };
 struct NetworkNewtonMaxFailures { static constexpr int value = 3; };
-struct NetworkNewtonRelaxedRetry { static constexpr bool value = false; };
 struct NetworkNewtonPinBlockers { static constexpr int value = 0; };
 struct NetworkNewtonLateGroupChecks { static constexpr int value = 0; };
 struct NetworkNewtonLateGroupSwitch { static constexpr bool value = false; };
@@ -181,17 +180,14 @@ struct NetworkNewtonFixedControls { static constexpr bool value = false; };
 struct NetworkNewtonExactGroupTargets { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonIprTolerance { static constexpr Scalar value = -1.0; };
-struct NetworkNewtonReopenCandidates { static constexpr bool value = false; };
 struct NetworkNewtonCheck { static constexpr bool value = false; };
 struct VfpUnclippedFloDerivative { static constexpr bool value = false; };
-struct ReopenIgnoreThpAtFixedControl { static constexpr bool value = false; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
 struct NetworkNewtonDampedStep { static constexpr bool value = false; };
 struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
 struct NetworkNewtonSkipConfirmation { static constexpr bool value = false; };
 struct NetworkBackpressureOperability { static constexpr bool value = false; };
 struct NetworkBackpressureGroupAware { static constexpr bool value = false; };
-struct KeepStoppedAfterFailedReopen { static constexpr bool value = false; };
 struct NetworkNewtonFreeWells { static constexpr bool value = false; };
 struct NetworkNewtonGroupRows { static constexpr bool value = false; };
 struct NetworkNewtonSafeguardedStep { static constexpr bool value = false; };
@@ -200,11 +196,6 @@ struct NetworkNewtonSafeguardShare { static constexpr Scalar value = 0.1; };
 struct WellTestNetworkPrecheck { static constexpr bool value = false; };
 struct NetworkReopenFlowingPoint { static constexpr bool value = false; };
 struct NetworkHoldDyingNodes { static constexpr bool value = false; };
-template<class Scalar>
-struct NetworkNewtonMarginalShut { static constexpr Scalar value = 0.0; };
-struct NetworkNewtonCliffShut { static constexpr bool value = false; };
-struct NetworkNewtonLineSearch { static constexpr bool value = false; };
-struct NetworkKeepFlowingProducers { static constexpr bool value = false; };
 template<class Scalar>
 struct GroupSwitchTolerance { static constexpr Scalar value = 0.0; };
 struct GroupSwitchOnBalancedNetwork { static constexpr bool value = false; };
@@ -434,10 +425,6 @@ public:
     /// rest of the step uses the relaxed update (--network-solver=newton; 0: no limit).
     int network_newton_max_failures_;
 
-    /// When that limit is reached, fail the time step and redo it with the
-    /// relaxed update from its start instead of finishing it with it.
-    bool network_newton_relaxed_retry_;
-
     /// Re-solves of a failed production network solve with the wells blocking
     /// it pinned at their current rates; 0 off.
     int network_newton_pin_blockers_;
@@ -472,19 +459,12 @@ public:
     /// wells' re-solved operating points; above it the network is solved again.
     Scalar network_newton_ipr_tolerance_;
 
-    /// Offer dynamically stopped producers to the Newton network solve with a
-    /// trial inflow, and reopen those that flow in its solution.
-    bool network_newton_reopen_candidates_;
-
     /// Log how the Newton network solution and the wells' rates sit against the
     /// group active set's decisions.
     bool network_newton_check_;
 
     /// Use the unclipped flow derivative of production VFP tables.
     bool vfp_unclipped_flo_derivative_;
-
-    /// In a solve at a fixed BHP, reopen a stopped well without its THP threshold.
-    bool reopen_ignore_thp_at_fixed_control_;
 
     /// Maximum Newton iterations in one simultaneous network solve.
     int network_newton_max_iterations_;
@@ -502,10 +482,6 @@ public:
     /// The back-pressure check lets the group's other wells give way: from the
     /// solved network under the Newton solver, by group compensation otherwise.
     bool network_backpressure_group_aware_;
-
-    /// Do not re-open a well, stopped during its local solve, whose re-open
-    /// trial in the same solve failed.
-    bool keep_stopped_after_failed_reopen_;
 
     /// End a network balance after the wells are re-solved at a converged
     /// simultaneous solution, without a sub-iteration to confirm it.
@@ -531,16 +507,6 @@ public:
     /// Keep a node whose flow dies within a time step at its last converged
     /// pressure for the rest of that step.
     bool network_hold_dying_nodes_;
-    /// Newton network solve: shut wells whose tubing allows less than this
-    /// fraction of their current rate at the start pressure; 0 off.
-    Scalar network_newton_marginal_shut_;
-    /// Newton network solve: shut wells whose thp crossing is a jump of the tubing curve.
-    bool network_newton_cliff_shut_;
-    /// Newton network solve: backtracking line search instead of the full step.
-    bool network_newton_line_search_;
-    /// Do not shut a producer that flows at the end of a time step only because
-    /// it fails the THP operability check at its network node pressure.
-    bool network_keep_flowing_producers_;
     /// Relative band around production rate targets for switching groups and
     /// wells onto them, and for releasing groups from them; 0 off.
     Scalar group_switch_tolerance_;

@@ -564,9 +564,6 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     if (!root.terminal_pressure().has_value()) {
         return giveUp(fmt::format("the tree under {} has no terminal pressure", root.name()));
     }
-    if (this->newton_relaxed_retry_ && this->newton_relaxed_time_ == this->network_shut_time_) {
-        return giveUp("the time step is redone with the relaxed update throughout");
-    }
     if (this->newton_max_failures_ > 0
         && this->newton_step_failures_[root.name()] >= this->newton_max_failures_) {
         return giveUp(fmt::format("{} solves of the tree under {} failed in this time step",
@@ -766,9 +763,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     // group target: value, the group's control mode, 1 + the controlling
     // group's index in the schedule's group names (0 for none); its guide
     // rates for ORAT, WRAT, GRAT and LRAT targets and its efficiency in its
-    // groups' rates (--network-newton-group-active-set); a stopped well's trial
-    // inflow, a and b, by phase (--network-newton-reopen-candidates).
-    constexpr int kEntries = 31;
+    // groups' rates (--network-newton-group-active-set).
+    constexpr int kEntries = 24;
     std::vector<Scalar> shared(candidates.size() * kEntries, 0.0);
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const auto it = local.find(candidates[i].name);
@@ -866,17 +862,6 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             e[23] = static_cast<Scalar>(schedule.getWell(name, reportStepIdx).getEfficiencyFactor())
                 * ws.efficiency_scaling_factor;
         }
-        if (this->newton_reopen_candidates_ && it->second->wellIsStopped()
-            && !it->second->networkReopened() && it->second->networkTrialIpr().has_value()) {
-            const auto& [ta, tb] = *it->second->networkTrialIpr();
-            if (static_cast<int>(tb.size()) >= pu.numActivePhases()) {
-                e[24] = 1.0;
-                for (int ph = 0; ph < Sys::NP; ++ph) {
-                    e[25 + ph] = ta[pos[ph]];
-                    e[28 + ph] = -tb[pos[ph]];
-                }
-            }
-        }
     }
     well_model_.comm().sum(shared.data(), shared.size());
 
@@ -915,7 +900,6 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     std::map<long, int> pool_of;
     std::map<int, Scalar> pool_targets;
     int free_count = 0;
-    int num_candidates = 0;
     auto free_rate_limit = [&](const typename Sys::Well& w, const Candidate& c,
                                const Scalar* e) -> std::optional<FreeLimit> {
         const auto cmode = static_cast<Well::ProducerCMode>(e[14]);
@@ -974,40 +958,6 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         }
         const auto& candidate = candidates[i];
         typename Sys::Well w;
-        if (e[24] > Scalar{0}) {
-            // A stopped well offered for reopening on its trial inflow: shut in
-            // the solve unless its tubing lifts at the solved node pressure.
-            const Scalar b_max = -std::min({e[28], e[29], e[30]});
-            if (!(b_max > Scalar{0}) || candidate.vfp_table <= 0) {
-                continue;
-            }
-            w.name = candidate.name;
-            w.node = candidate.node;
-            w.vfp_table = candidate.vfp_table;
-            w.alq = e[11];
-            w.vfp_dp = e[12];
-            w.efficiency = candidate.efficiency * e[10];
-            w.node_adds_lift_gas = candidate.node_adds_lift_gas;
-            for (int ph = 0; ph < Sys::NP; ++ph) {
-                const bool negligible = !(-e[28 + ph] >= Scalar{1e-6} * b_max);
-                w.ipr_a[ph] = negligible ? Scalar{0} : e[25 + ph];
-                w.ipr_b[ph] = negligible ? Scalar{0} : e[28 + ph];
-            }
-            for (const int ph : {1, 2, 0}) {
-                if (w.ipr_b[ph] < Scalar{0}) {
-                    w.cp = ph;
-                    break;
-                }
-            }
-            w.bhp_limit = candidate.bhp_limit;
-            w.oil_rate_limit = candidate.rateLimit(w.cp);
-            w.guide = std::max(w.oil_rate_limit, Scalar{0});
-            w.q_start = 0.0;
-            w.candidate = true;
-            system.addWell(std::move(w));
-            ++num_candidates;
-            continue;
-        }
         if (e[1] <= Scalar{0}) {
             if (!shut_rows) {
                 // Frozen at its current rates for this solve, as the relaxed
@@ -1162,8 +1112,6 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     }
     system.setAnalyticJacobian(analytic_jacobian_);
     system.setComplementarity(network_complementarity_);
-    system.setMarginalShut(this->newton_marginal_shut_);
-    system.setCliffShut(this->newton_cliff_shut_);
     system.finish();
 
     // --network-newton-group-active-set: the production groups above the
@@ -1252,7 +1200,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 as_guide[w][m] = e[19 + m];
             }
             const auto& well = schedule.getWell(sw.name, reportStepIdx);
-            as_free[w] = !sw.pinned && !sw.shut && !sw.candidate && sw.ipr_b[sw.cp] < Scalar{0}
+            as_free[w] = !sw.pinned && !sw.shut && sw.ipr_b[sw.cp] < Scalar{0}
                 && well.isAvailableForGroupControl();
             as_group_of[w] = addGroup(well.groupName());
             as_groups[as_group_of[w]].wells.push_back(w);
@@ -1359,7 +1307,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                                      w.alq, w.lift_gas, w.dead_above,
                                      static_cast<Scalar>(w.pinned), static_cast<Scalar>(w.in_group),
                                      static_cast<Scalar>(w.cp), static_cast<Scalar>(w.pool),
-                                     w.pool_guide, static_cast<Scalar>(w.candidate)});
+                                     w.pool_guide});
     }
     for (const auto& pool : system.pools()) {
         inputs.push_back(pool.target);
@@ -1399,7 +1347,6 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             this->group_active_set_ = it->second.active_set;
             this->group_active_set_->update = this->pressure_update_;
         }
-        this->network_reopens_.insert(it->second.reopens.begin(), it->second.reopens.end());
         return it->second.pressures;
     }
 
@@ -1423,11 +1370,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         std::vector<int> pinned;
         auto solvePinning = [&](const std::vector<Scalar>& from) {
             ++this->newton_solves_;
-            return this->newton_line_search_
-                ? NetworkSolve::solvePinningBlockers(system, from, this->solveParams(), NetworkSolve::LineSearch{},
-                                                     this->newton_pin_blockers_, pinned)
-                : NetworkSolve::solvePinningBlockers(system, from, this->solveParams(), NetworkSolve::FullStep{},
-                                                     this->newton_pin_blockers_, pinned);
+            return NetworkSolve::solvePinningBlockers(system, from, this->solveParams(), NetworkSolve::FullStep{},
+                                                      this->newton_pin_blockers_, pinned);
         };
         // --network-newton-fixed-controls: the Newton keeps the controls decided
         // where it starts; the decision is revisited between solves. A decision
@@ -1943,11 +1887,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     this->newton_solve_time_ += solve_timer.stop();
     if (!result.converged) {
         ++this->newton_failed_solves_;
-        if (++this->newton_step_failures_[root.name()] == this->newton_max_failures_
-            && this->newton_relaxed_retry_) {
-            this->newton_retry_requested_ = true;
-            this->newton_relaxed_time_ = this->network_shut_time_;
-        }
+        ++this->newton_step_failures_[root.name()];
     }
     // OPM_NETWORK_DUMP_ALL=N writes the first N solved systems too, not only
     // the failures: a converged answer can still be the wrong root, and that
@@ -2087,32 +2027,10 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             predicted[system.wells()[w].name] = {result.well_phase_rates[w], result.well_bhp[w]};
         }
     }
-    std::map<std::string, ReopenPoint> reopens;
-    if (num_candidates > 0 && !result.well_phase_rates.empty()) {
-        std::string names, stay;
-        for (int w = 0; w < system.numWells(); ++w) {
-            const auto& well = system.wells()[w];
-            if (!well.candidate) {
-                continue;
-            }
-            const auto& q = result.well_phase_rates[w];
-            if (system.control(w) == Sys::Control::Shut || !(q[well.cp] > Scalar{1e-6})) {
-                stay += " " + well.name;
-                continue;
-            }
-            reopens[well.name] = ReopenPoint{q, result.well_bhp[w], result.node_pressure[well.node]};
-            names += fmt::format(" {} ({:.4g} m3/d at bhp {:.2f} bar)", well.name, q[well.cp] * unit::day,
-                                 result.well_bhp[w] / unit::barsa);
-        }
-        OpmLog::debug(fmt::format("Network: reopen candidates under {} at report step {}: flowing{};"
-                                  " staying stopped{}", root.name(), reportStepIdx,
-                                  names.empty() ? " none" : names, stay.empty() ? " none" : stay));
-        this->network_reopens_.insert(reopens.begin(), reopens.end());
-    }
     last_production_solve_[root.name()] = SolvedTree{
         std::move(inputs), pressures, order,
         std::make_shared<const NetworkSolve::ProductionSystem<Scalar>>(system), std::move(predicted),
-        bounded, result.state, this->pressure_update_, {}, {}, decided, std::move(reopens)};
+        bounded, result.state, this->pressure_update_, {}, {}, decided};
     if (decided.has_value()) {
         if (this->group_active_set_.has_value() && this->group_active_set_->update == this->pressure_update_) {
             // Another tree of the same network decided first; the groups above both are

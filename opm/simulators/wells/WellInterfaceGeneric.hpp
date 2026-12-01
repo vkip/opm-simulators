@@ -133,16 +133,6 @@ public:
     void setNetworkChainThpFunction(NetworkThpFunction f) { network_chain_thp_function_ = std::move(f); }
     /// The node pressure the well was re-opened at by --network-reopen-flowing-point.
     std::optional<Scalar> flowingReopenThp() const { return flowing_reopen_thp_; }
-    /// --network-newton-reopen-candidates: a stopped producer's trial inflow
-    /// (implicit IPR a, b in the well state's convention), tried once per time step.
-    using TrialIpr = std::pair<std::vector<Scalar>, std::vector<Scalar>>;
-    const std::optional<TrialIpr>& networkTrialIpr() const { return network_trial_ipr_; }
-    void setNetworkTrialIpr(std::optional<TrialIpr> ipr)
-    { network_trial_ipr_ = std::move(ipr); network_trial_tried_ = true; }
-    bool networkTrialTried() const { return network_trial_tried_; }
-    /// Reopened by the network solve in this time step: not offered again.
-    bool networkReopened() const { return network_reopened_; }
-    void setNetworkReopened() { network_reopened_ = true; network_trial_ipr_.reset(); }
     std::optional<Scalar> getDynamicThpLimit() const;
     void setDynamicThpLimit(const std::optional<Scalar> thp_limit);
     void updatePerforatedCell(std::vector<bool>& is_cell_perforated);
@@ -634,11 +624,6 @@ protected:
     NetworkThpFunction network_thp_function_;
     NetworkThpFunction network_chain_thp_function_;
     std::optional<Scalar> flowing_reopen_thp_;
-    std::optional<TrialIpr> network_trial_ipr_;
-    bool network_trial_tried_ = false;
-    bool network_reopened_ = false;
-    /// Set when a re-open trial of the well failed in the current local solve.
-    bool reopen_trial_failed_ = false;
 
     // recording the multiplier calculate from the keyword WINJMULT during the time step
     mutable std::vector<Scalar> inj_multiplier_;
