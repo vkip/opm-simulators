@@ -37,6 +37,7 @@ add_network_cost_test(
   MAX_WELL_SOLVES 6000
   MAX_WELL_SHARE 60
   TEST_ARGS --network-solver=newton
+            --network-newton-group-rows=false --network-newton-group-active-set=false
             --network-group-control=true --network-autochoke=true
             --network-complementarity=true
 )
@@ -57,6 +58,7 @@ add_network_cost_test(
   MAX_WELL_SOLVES 11500
   MAX_WELL_SHARE 45
   TEST_ARGS --network-solver=newton
+            --network-newton-group-rows=false --network-newton-group-active-set=false
             --network-group-control=true --gas-lift-network-response=true
             --network-complementarity=true
 )
@@ -132,5 +134,6 @@ add_network_agreement_test(
   FILENAME 6_UDA_MODEL5_STDW
   DIR model5
   BOTH_ARGS --enable-tuning=true
-  NEWTON_ARGS ${_agree_newton} --network-group-control=true
+  NEWTON_ARGS ${_agree_newton} --network-newton-group-rows=false
+              --network-newton-group-active-set=false --network-group-control=true
 )

@@ -87,7 +87,7 @@ public:
         /// Weights of water, oil and gas in the mode rate: GRAT (0,0,1), LRAT (1,1,0), ...
         std::array<Scalar, NP> mode{};
         Scalar target = 0.0;
-        /// An exact group row (--network-newton-exact-group-targets): the
+        /// An exact group row (--network-solver=newton-hybrid): the
         /// group's rate is its members' mode rates times their efficiency into
         /// the group plus a fixed part, whatever control each member ends on;
         /// it equals the target, or with a parent row, guide times the

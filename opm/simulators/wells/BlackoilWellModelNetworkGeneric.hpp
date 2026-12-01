@@ -295,7 +295,7 @@ public:
     void useNewtonGroupActiveSet(const bool on) { newton_group_active_set_ = on; }
     /// See --network-newton-active-set-actual-rates.
     void useActiveSetActualRates(const bool on) { as_actual_rates_ = on; }
-    /// See --network-newton-exact-group-targets and --network-newton-check.
+    /// See --network-solver=newton-hybrid and --network-newton-check.
     void useNewtonExactTargets(const bool on) { newton_exact_targets_ = on; }
     void useNewtonCheck(const bool on) { newton_check_ = on; }
     /// Fixed-control solves: solves, extra decisions, fallbacks to switching.
