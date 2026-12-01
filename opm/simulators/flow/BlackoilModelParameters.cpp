@@ -123,7 +123,6 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_solver_ = Parameters::Get<Parameters::NetworkSolver>();
     network_group_control_ = Parameters::Get<Parameters::NetworkGroupControl>();
     network_newton_max_failures_ = Parameters::Get<Parameters::NetworkNewtonMaxFailures>();
-    network_newton_relaxed_retry_ = Parameters::Get<Parameters::NetworkNewtonRelaxedRetry>();
     network_newton_pin_blockers_ = Parameters::Get<Parameters::NetworkNewtonPinBlockers>();
     network_newton_late_group_checks_ = Parameters::Get<Parameters::NetworkNewtonLateGroupChecks>();
     network_newton_late_group_switch_ = Parameters::Get<Parameters::NetworkNewtonLateGroupSwitch>();
@@ -135,17 +134,14 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_newton_fixed_controls_ = Parameters::Get<Parameters::NetworkNewtonFixedControls>();
     network_newton_exact_group_targets_ = Parameters::Get<Parameters::NetworkNewtonExactGroupTargets>();
     network_newton_ipr_tolerance_ = Parameters::Get<Parameters::NetworkNewtonIprTolerance<Scalar>>();
-    network_newton_reopen_candidates_ = Parameters::Get<Parameters::NetworkNewtonReopenCandidates>();
     network_newton_check_ = Parameters::Get<Parameters::NetworkNewtonCheck>();
     vfp_unclipped_flo_derivative_ = Parameters::Get<Parameters::VfpUnclippedFloDerivative>();
-    reopen_ignore_thp_at_fixed_control_ = Parameters::Get<Parameters::ReopenIgnoreThpAtFixedControl>();
     network_newton_max_iterations_ = Parameters::Get<Parameters::NetworkNewtonMaxIterations>();
     network_newton_damped_step_ = Parameters::Get<Parameters::NetworkNewtonDampedStep>();
     network_newton_bhp_resolve_ = Parameters::Get<Parameters::NetworkNewtonBhpResolve>();
     network_newton_skip_confirmation_ = Parameters::Get<Parameters::NetworkNewtonSkipConfirmation>();
     network_backpressure_operability_ = Parameters::Get<Parameters::NetworkBackpressureOperability>();
     network_backpressure_group_aware_ = Parameters::Get<Parameters::NetworkBackpressureGroupAware>();
-    keep_stopped_after_failed_reopen_ = Parameters::Get<Parameters::KeepStoppedAfterFailedReopen>();
     network_newton_free_wells_ = Parameters::Get<Parameters::NetworkNewtonFreeWells>();
     network_newton_group_rows_ = Parameters::Get<Parameters::NetworkNewtonGroupRows>();
     network_newton_safeguarded_step_ = Parameters::Get<Parameters::NetworkNewtonSafeguardedStep>();
@@ -153,10 +149,6 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     well_test_network_precheck_ = Parameters::Get<Parameters::WellTestNetworkPrecheck>();
     network_reopen_flowing_point_ = Parameters::Get<Parameters::NetworkReopenFlowingPoint>();
     network_hold_dying_nodes_ = Parameters::Get<Parameters::NetworkHoldDyingNodes>();
-    network_newton_marginal_shut_ = Parameters::Get<Parameters::NetworkNewtonMarginalShut<Scalar>>();
-    network_newton_cliff_shut_ = Parameters::Get<Parameters::NetworkNewtonCliffShut>();
-    network_newton_line_search_ = Parameters::Get<Parameters::NetworkNewtonLineSearch>();
-    network_keep_flowing_producers_ = Parameters::Get<Parameters::NetworkKeepFlowingProducers>();
     group_switch_tolerance_ = Parameters::Get<Parameters::GroupSwitchTolerance<Scalar>>();
     group_switch_on_balanced_network_ = Parameters::Get<Parameters::GroupSwitchOnBalancedNetwork>();
     network_newton_group_active_set_ = Parameters::Get<Parameters::NetworkNewtonGroupActiveSet>();
@@ -342,11 +334,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Number of failed simultaneous production network solves of a tree within one time "
          "step after which the rest of the step uses the relaxed update directly "
          "(--network-solver=newton only; 0: no limit)");
-    Parameters::Register<Parameters::NetworkNewtonRelaxedRetry>
-        ("When --network-newton-max-failures is reached in a time step, fail the step and redo "
-         "it (chopped) with the relaxed update from its start, rather than finishing it with the "
-         "relaxed update from wherever the failed solves left the network "
-         "(--network-solver=newton only)");
     Parameters::Register<Parameters::NetworkNewtonPinBlockers>
         ("When a simultaneous production network solve fails, pin the wells that kept it from "
          "converging (control cycling, or own rows off at the last iterate -- typically a well "
@@ -396,10 +383,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "production network solve used, measured at the operating points the wells reach in "
          "their own solves; above it the network is solved again with fresh inflows instead of "
          "leaving the difference to the next Newton iteration. Negative: off");
-    Parameters::Register<Parameters::NetworkNewtonReopenCandidates>
-        ("--network-solver=newton: offer each producer stopped during the time step to the "
-         "production network solve with a trial inflow from a solve at its lowest bhp, and "
-         "reopen those that flow on their tubing in the solution");
     Parameters::Register<Parameters::NetworkNewtonCheck>
         ("--network-solver=newton: log, after each production network solve and after the "
          "wells' re-solves, how the rates sit against the group active set's decisions "
@@ -407,9 +390,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::VfpUnclippedFloDerivative>
         ("Use the unclipped flow derivative of production VFP tables in the well equations "
          "(a negative d(bhp)/d(flow) is otherwise set to zero)");
-    Parameters::Register<Parameters::ReopenIgnoreThpAtFixedControl>
-        ("In a well solve at a fixed BHP, reopen a stopped well whenever it flows at that "
-         "BHP, without requiring its BHP to exceed the minimum BHP at its THP limit");
     Parameters::Register<Parameters::NetworkNewtonMaxIterations>
         ("Maximum Newton iterations in one simultaneous network solve; a solve that has not "
          "converged by then is handed back to the relaxed update for that sub-iteration "
@@ -440,9 +420,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "respond: with --network-solver=newton, from the last solved network (group rows, pools "
          "and the other wells' tubing included); otherwise the other group-controlled wells of "
          "its controlling group give up what it adds in the group target's phase");
-    Parameters::Register<Parameters::KeepStoppedAfterFailedReopen>
-        ("Do not re-open a well that was stopped during its local solve for the next "
-         "Newton iteration if its re-open trial in that solve failed");
     Parameters::Register<Parameters::NetworkNewtonFreeWells>
         ("In the simultaneous production network solve, do not pin rate- and group-controlled "
          "producers at their current rates: each is held by the least of its tubing at the node "
@@ -475,23 +452,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Keep a production network node whose flow stops within a time step (all its wells "
          "stopped) at its pressure from the last converged time step for the rest of that step, "
          "instead of the pressure of its branch at zero flow, so its wells can come back");
-    Parameters::Register<Parameters::NetworkNewtonMarginalShut<Scalar>>
-        ("In the simultaneous production network solve, shut a free well whose tubing allows "
-         "less than this fraction of its current rate at the starting node pressure; 0 off "
-         "(--network-solver=newton only)");
-    Parameters::Register<Parameters::NetworkNewtonLineSearch>
-        ("Backtrack the Newton step of the simultaneous production network solve until the "
-         "residual falls (--network-solver=newton only)");
-    Parameters::Register<Parameters::NetworkNewtonCliffShut>
-        ("In the simultaneous production network solve, shut a free well for the solve when its "
-         "thp crossing at the starting node pressure is a jump of its tubing curve (liquid "
-         "loading, phases running out) rather than a root, so no rate satisfies its thp "
-         "control there (--network-solver=newton only)");
-    Parameters::Register<Parameters::NetworkKeepFlowingProducers>
-        ("Do not shut (WTEST reason P) a producer under a production network that is still "
-         "flowing at the end of a time step and fails only the THP part of the operability "
-         "check at its node pressure -- typically a group-controlled well kept off THP control "
-         "by WVFPEXP; it stays open instead");
     Parameters::Register<Parameters::GroupSwitchTolerance<Scalar>>
         ("Relative band around production rate targets: a group (or a well, on its group's "
          "share) is switched onto a rate target only when its rate exceeds the target by this "

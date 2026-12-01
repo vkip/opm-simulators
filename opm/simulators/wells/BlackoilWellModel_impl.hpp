@@ -1553,14 +1553,6 @@ namespace Opm {
             std::tie(well_group_control_changed, do_network_update, network_imbalance) =
                     updateWellControlsAndNetworkIteration(mandatory_network_balance, relax_network_balance, optimize_gas_lift, dt,local_deferredLogger);
             ++network_update_iteration;
-            if (this->network_.newtonRelaxedRetry()
-                && this->comm().max(this->network_.newtonRetryRequested() ? 1 : 0) > 0) {
-                this->network_.clearNewtonRetryRequest();
-                this->network_relaxed_retry_pending_ = true;
-                OPM_THROW_NOLOG(NumericalProblem,
-                                "The Newton network solver gave up in this time step; "
-                                "redoing it with the relaxed update");
-            }
         }
         if (this->isRescoupMasterCoupledNetworkIteration_()) {
             this->sendSlaveNetworkLoopTerminationSignal_();
