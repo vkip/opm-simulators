@@ -167,7 +167,7 @@ struct NetworkNewtonLateGroupSwitch { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonLateGroupSwitchTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonActiveSetActualRates { static constexpr bool value = false; };
-struct ActionKeepWellState { static constexpr bool value = false; };
+struct ActionKeepWellState { static constexpr bool value = true; };
 template<class Scalar>
 struct NetworkNewtonIprTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonCheck { static constexpr bool value = false; };
