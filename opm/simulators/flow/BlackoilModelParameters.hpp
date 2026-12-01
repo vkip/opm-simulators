@@ -163,26 +163,20 @@ struct NetworkSolver { static constexpr auto value = "fixedpoint"; };
 struct NetworkGroupControl { static constexpr bool value = false; };
 struct NetworkNewtonMaxFailures { static constexpr int value = 3; };
 struct NetworkNewtonPinBlockers { static constexpr int value = 0; };
-struct NetworkNewtonLateGroupChecks { static constexpr int value = 0; };
 struct NetworkNewtonLateGroupSwitch { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonLateGroupSwitchTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonActiveSetActualRates { static constexpr bool value = false; };
-struct NetworkNewtonActiveSetActualRatesAll { static constexpr bool value = false; };
 struct ActionKeepWellState { static constexpr bool value = false; };
-struct NetworkNewtonFixedControls { static constexpr bool value = false; };
 struct NetworkNewtonExactGroupTargets { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonIprTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonCheck { static constexpr bool value = false; };
 struct VfpUnclippedFloDerivative { static constexpr bool value = false; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
-struct NetworkNewtonDampedStep { static constexpr bool value = false; };
-struct NetworkNewtonBhpResolve { static constexpr bool value = true; };
 struct NetworkNewtonSkipConfirmation { static constexpr bool value = false; };
 struct NetworkBackpressureOperability { static constexpr bool value = false; };
 struct NetworkBackpressureGroupAware { static constexpr bool value = false; };
-struct NetworkNewtonFreeWells { static constexpr bool value = false; };
 struct NetworkNewtonGroupRows { static constexpr bool value = false; };
 struct NetworkNewtonSafeguardedStep { static constexpr bool value = false; };
 template<class Scalar>
@@ -422,10 +416,6 @@ public:
     /// it pinned at their current rates; 0 off.
     int network_newton_pin_blockers_;
 
-    /// Past the network's balancing window, balance it again when a production
-    /// group is over a rate target; at most this many times per time step.
-    int network_newton_late_group_checks_;
-
     /// A production group above a rate target when the Newton iterations converge
     /// goes to OPM's group control for the rest of the attempt.
     bool network_newton_late_group_switch_;
@@ -437,12 +427,6 @@ public:
     /// In the last network balance of the window, the group active set counts each
     /// free well at no less than it produces now.
     bool network_newton_active_set_actual_rates_;
-    /// The same in every network balance.
-    bool network_newton_active_set_actual_rates_all_;
-
-    /// Keep each well's control through a Newton network solve, decided from its
-    /// start; re-decide and solve again outside the Newton until it holds.
-    bool network_newton_fixed_controls_;
 
     /// The group active set's decided groups as exact target rows of the network
     /// solve, with the limited wells on their shares at the rows' multipliers.
@@ -462,13 +446,6 @@ public:
     /// Maximum Newton iterations in one simultaneous network solve.
     int network_newton_max_iterations_;
 
-    /// Bound the step from the previous node pressures to the solved ones
-    /// (bracketing/secant update) instead of taking the solved pressures.
-    bool network_newton_damped_step_;
-
-    /// In the network sub-iterations, solve each THP well that the network
-    /// solution has on its tubing at the BHP from that solution.
-    bool network_newton_bhp_resolve_;
     /// Check a producer's re-opening against the back-pressure its own rate
     /// puts on its network node.
     bool network_backpressure_operability_;
@@ -480,9 +457,6 @@ public:
     /// simultaneous solution, without a sub-iteration to confirm it.
     bool network_newton_skip_confirmation_;
 
-    /// Newton network solve: no well pinned at its rate; each well is held by
-    /// the least of its tubing, bhp limit, own rate limits and group target.
-    bool network_newton_free_wells_;
     /// Newton network solve: group-controlled wells share their controlling
     /// group's target, redistributed when some of them cannot deliver.
     bool network_newton_group_rows_;

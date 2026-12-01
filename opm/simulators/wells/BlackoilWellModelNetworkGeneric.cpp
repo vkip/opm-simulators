@@ -887,14 +887,14 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                 || (e[9] > Scalar{0} && use_group_target);
         });
 
-    // --network-newton-free-wells / --network-newton-group-rows: a well's rate
+    // --network-newton-group-rows and --network-newton-group-active-set: a well's rate
     // limits as one limit in its control phase, on its inflow line -- exact in
     // the system, whose inflow is that line -- and, on group control, either
     // its group target the same way or its place in its controlling group's
     // pool. Nothing for a well on RESV or a group mode the system cannot
     // express; it is pinned as before.
     const bool active_set = this->newton_group_active_set_;
-    const bool free_wells = this->network_free_wells_ || this->network_group_rows_ || active_set;
+    const bool free_wells = this->network_group_rows_ || active_set;
     using FreeLimit = std::tuple<Scalar, int, Scalar, int>;   // limit, pool mode, pool target, pool group
     constexpr Scalar unbounded = std::numeric_limits<Scalar>::max();
     std::map<long, int> pool_of;
@@ -1278,10 +1278,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
                        [](const AsGroup& g) { return !g.limits.empty(); });
     // --network-newton-active-set-actual-rates: by the last balance of the window
     // the wells' rates are close to converged.
-    const bool actual_floor = as_on
-        && (this->as_actual_rates_all_
-            || (this->as_actual_rates_ && this->shouldBalance(reportStepIdx)
-                && !this->willBalanceOnNextIteration(reportStepIdx)));
+    const bool actual_floor = as_on && this->as_actual_rates_ && this->shouldBalance(reportStepIdx)
+        && !this->willBalanceOnNextIteration(reportStepIdx);
 
     // --network-hold-dying-nodes keeps a node whose flow died at its last converged
     // pressure for the rest of the step, and its wells flowing. Unless the solve
@@ -1373,11 +1371,11 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             return NetworkSolve::solvePinningBlockers(system, from, this->solveParams(), NetworkSolve::FullStep{},
                                                       this->newton_pin_blockers_, pinned);
         };
-        // --network-newton-fixed-controls: the Newton keeps the controls decided
-        // where it starts; the decision is revisited between solves. A decision
-        // that does not settle, or a solve that fails, goes back to switching.
+        // With the exact group rows the Newton keeps the controls decided where
+        // it starts; the decision is revisited between solves. A decision that
+        // does not settle, or a solve that fails, goes back to switching.
         auto solveDecided = [&](const std::vector<Scalar>& from) {
-            if (!this->newton_fixed_controls_ && !exact_rows) {
+            if (!exact_rows) {
                 return solvePinning(from);
             }
             ++this->newton_fixed_solves_;
@@ -1945,7 +1943,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
     // and bounding the whole tree for it slows every other node down. Below
     // --network-newton-safeguard-share it is let go.
     bool bounded = false;
-    if (this->network_safeguarded_step_ && this->newton_full_step_) {
+    if (this->network_safeguarded_step_) {
         // What the well puts into the branch now (surface volume, all phases):
         // its inflow at the bhp that gives the rate it has.
         const auto flowNow = [](const auto& well) {
@@ -2924,19 +2922,16 @@ updatePressures(const int reportStepIdx,
                 // the network gives for the resulting rates.
                 const auto pressure = previous_domain_pressures.at(name);
                 const bool valid = invalid.count(name) == 0;
-                // A node a simultaneous solve has placed is at its fixed point.
-                // By default the wells get its pressure at once. With
-                // --network-newton-damped-step the step to it is bounded by the
-                // bracketing update instead, which lands in a couple of
-                // sub-iterations (the damped one creeps ten per cent at a time
-                // and runs out the cap). The bounded step was needed while the
-                // system and the well model disagreed on gas wells' inflow; with
-                // negligible phases dropped from the inflow they agree to 0.02%.
+                // A node a simultaneous solve has placed is at its fixed point,
+                // and the wells get its pressure at once. The bounded step was
+                // needed while the system and the well model disagreed on gas
+                // wells' inflow; with negligible phases dropped from the inflow
+                // they agree to 0.02%.
                 const bool solved_here = solved_nodes[details::domainIndex(network.domain)].count(name) > 0;
                 const bool secant_here = use_secant
                     && (secant_for_production || solved_here
                         || network.domain != details::NetworkDomain::Production);
-                if (this->newton_full_step_ && solved_here && valid
+                if (solved_here && valid
                     && this->newton_bounded_nodes_.count(name) == 0
                     && network.domain == details::NetworkDomain::Production) {
                     // The simultaneous solve has placed this node, consistently
