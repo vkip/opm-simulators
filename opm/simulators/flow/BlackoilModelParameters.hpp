@@ -153,12 +153,12 @@ struct CheckGroupConstraintsInnerWellIterations { static constexpr bool value = 
 // Network solver parameters
 struct NetworkMaxStrictOuterIterations { static constexpr int value = 10; };
 struct NetworkMaxOuterIterations { static constexpr int value = 3; };
-struct NetworkMaxSubIterations { static constexpr int value = 100; };
+struct NetworkMaxSubIterations { static constexpr int value = 30; };
 template<class Scalar>
 struct NetworkPressureUpdateDampingFactor { static constexpr Scalar value = 0.1; };
 template<class Scalar>
 struct NetworkMaxPressureUpdateInBars { static constexpr Scalar value = 5.0; };
-struct NetworkPressureUpdateSecant { static constexpr auto value = "injection"; };
+struct NetworkPressureUpdateSecant { static constexpr auto value = "all"; };
 struct NetworkSolver { static constexpr auto value = "fixedpoint"; };
 struct NetworkGroupControl { static constexpr bool value = false; };
 struct NetworkNewtonMaxFailures { static constexpr int value = 3; };
@@ -168,22 +168,21 @@ template<class Scalar>
 struct NetworkNewtonLateGroupSwitchTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonActiveSetActualRates { static constexpr bool value = false; };
 struct ActionKeepWellState { static constexpr bool value = false; };
-struct NetworkNewtonExactGroupTargets { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonIprTolerance { static constexpr Scalar value = -1.0; };
 struct NetworkNewtonCheck { static constexpr bool value = false; };
-struct VfpUnclippedFloDerivative { static constexpr bool value = false; };
+struct VfpUnclippedFloDerivative { static constexpr bool value = true; };
 struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
 struct NetworkNewtonSkipConfirmation { static constexpr bool value = false; };
-struct NetworkBackpressureOperability { static constexpr bool value = false; };
-struct NetworkBackpressureGroupAware { static constexpr bool value = false; };
+struct NetworkBackpressureOperability { static constexpr bool value = true; };
+struct NetworkBackpressureGroupAware { static constexpr bool value = true; };
 struct NetworkNewtonGroupRows { static constexpr bool value = false; };
 struct NetworkNewtonSafeguardedStep { static constexpr bool value = false; };
 template<class Scalar>
 struct NetworkNewtonSafeguardShare { static constexpr Scalar value = 0.1; };
-struct WellTestNetworkPrecheck { static constexpr bool value = false; };
-struct NetworkReopenFlowingPoint { static constexpr bool value = false; };
-struct NetworkHoldDyingNodes { static constexpr bool value = false; };
+struct WellTestNetworkPrecheck { static constexpr bool value = true; };
+struct NetworkReopenFlowingPoint { static constexpr bool value = true; };
+struct NetworkHoldDyingNodes { static constexpr bool value = true; };
 template<class Scalar>
 struct GroupSwitchTolerance { static constexpr Scalar value = 0.0; };
 struct GroupSwitchOnBalancedNetwork { static constexpr bool value = false; };
@@ -402,7 +401,8 @@ public:
     /// How the production and injection networks are solved: "fixedpoint"
     /// (default) relaxes the node pressures against the wells; "newton" solves
     /// pressures and rates simultaneously with an analytic Jacobian, falling
-    /// back to the fixed point when it does not converge.
+    /// back to the fixed point when it does not converge. --network-solver=newton-hybrid
+    /// is "newton" here, with network_newton_exact_group_targets_ set.
     std::string network_solver_;
 
     /// Let the network place the split of a group's injection total itself.
@@ -429,7 +429,8 @@ public:
     bool network_newton_active_set_actual_rates_;
 
     /// The group active set's decided groups as exact target rows of the network
-    /// solve, with the limited wells on their shares at the rows' multipliers.
+    /// solve, with the limited wells on their shares at the rows' multipliers
+    /// (--network-solver=newton-hybrid).
     bool network_newton_exact_group_targets_;
 
     /// Relative tolerance on the inflow lines the Newton network solve used, at the
@@ -580,6 +581,11 @@ public:
     BlackoilModelParameters();
 
     static void registerParameters();
+
+    /// Set the defaults of the network options that depend on --network-solver,
+    /// and check the network options given against each other. Call after the
+    /// command line is parsed. Returns an error message, empty if they are consistent.
+    static std::string applyNetworkSolverDefaults();
 };
 
 } // namespace Opm

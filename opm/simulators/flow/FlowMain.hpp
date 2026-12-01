@@ -30,6 +30,7 @@
 #include <opm/models/utils/start.hh>
 
 #include <opm/simulators/flow/Banners.hpp>
+#include <opm/simulators/flow/BlackoilModelParameters.hpp>
 #include <opm/simulators/flow/ConvergenceOutputConfiguration.hpp>
 #include <opm/simulators/flow/FlowUtils.hpp>
 #include <opm/simulators/flow/NlddReporting.hpp>
@@ -170,6 +171,21 @@ namespace Opm {
                             "supported command line parameters.";
                         if (OpmLog::hasBackend("STREAMLOG"))
                         {
+                            OpmLog::error(msg);
+                        }
+                        else {
+                            std::cerr << msg << std::endl;
+                        }
+                    }
+                    return EXIT_FAILURE;
+                }
+
+                // The network options' defaults follow --network-solver.
+                if (const auto msg = BlackoilModelParameters<Scalar>::applyNetworkSolverDefaults();
+                    !msg.empty())
+                {
+                    if (mpiRank == 0) {
+                        if (OpmLog::hasBackend("STREAMLOG")) {
                             OpmLog::error(msg);
                         }
                         else {
