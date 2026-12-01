@@ -348,16 +348,6 @@ public:
                                               const std::vector<Scalar>& surface_rates,
                                               bool chain_only = false) const;
 
-    /// Set the group-tree balancer's limit of every well in the last solved
-    /// production trees to what that well can produce at its node's solved
-    /// pressure: the THP crossing on its inflow, its BHP limit and its own
-    /// rate limits, the strictest of these. A well that cannot lift there is
-    /// removed; one the well model left out (stopped, or at zero rate) but
-    /// which the network can lift is put back. Limits are
-    /// {Well::ProducerCMode, limit}; the same on every rank, as the solved
-    /// trees are.
-    void overrideBalancerLimits(int reportStepIdx,
-                                std::unordered_map<std::string, std::pair<int, Scalar>>& limits) const;
     /// Production network solves so far: count, failures, seconds.
     std::tuple<long, long, double> newtonSolveStats() const
     { return {newton_solves_, newton_failed_solves_, newton_solve_time_}; }
@@ -369,10 +359,6 @@ public:
     /// Answer the gas lift optimiser's trials from the network instead of
     /// from a well solve at a fixed thp.
     void useGasLiftNetworkResponse(const bool on) { gaslift_network_response_ = on; }
-    /// Include each network well's own back-pressure in its group-tree
-    /// balancer limit (overrideBalancerLimits); keeps the back-pressure
-    /// references of all wells on every rank.
-    void useBalancerBackpressure(const bool on) { balancer_backpressure_ = on; }
     /// See --network-backpressure-group-aware.
     void useBackpressureGroupAware(const bool on) { backpressure_group_aware_ = on; }
     bool gasLiftNetworkResponse() const { return gaslift_network_response_; }
@@ -576,17 +562,6 @@ protected:
     };
     const GroupCompensation& groupCompensation_(const std::string& well) const;
     mutable std::map<std::string, GroupCompensation> group_compensation_;
-    /// The rate (control phase) a well of a solved tree can produce against
-    /// its own back-pressure: the q at which its THP potential at the node
-    /// pressure, moved by its own rate change from the solved rate with the
-    /// rest of the network fixed, equals q. nullopt where the back-pressure
-    /// cannot be evaluated (no reference, autochoke on the chain, no solved
-    /// rates for the well).
-    std::optional<Scalar>
-    ownBackpressurePotential_(const SolvedTree& tree,
-                              const NetworkSolve::ProductionSystem<Scalar>& system,
-                              const typename NetworkSolve::ProductionSystem<Scalar>::Well& well,
-                              Scalar node_pressure) const;
     /// Wells the complementarity solve shut earlier in this report step. A
     /// dying well the network shuts, the well model stops, and the pressure
     /// it leaves behind re-opens -- 581 stops on one well in one run.
@@ -634,7 +609,6 @@ public:
     }
 protected:
     bool gaslift_network_response_ = false;
-    bool balancer_backpressure_ = false;
     bool backpressure_group_aware_ = false;
     std::string network_dump_prefix_;
     mutable int network_dumps_written_ = 0;
