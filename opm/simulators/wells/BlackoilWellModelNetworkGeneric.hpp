@@ -271,20 +271,13 @@ public:
     /// See --network-newton-pin-blockers.
     void setNewtonPinBlockers(const int rounds) { newton_pin_blockers_ = rounds; }
     void setNewtonMaxIterations(const int n) { newton_max_iterations_ = n; }
-    /// Give the wells the solved production node pressures at once (default),
-    /// rather than a step bounded by the bracketing/secant update. Injection
-    /// networks always use the bounded step.
-    void useNewtonFullStep(const bool on) { newton_full_step_ = on; }
-    bool newtonFullStep() const { return newton_full_step_; }
     /// Whether the last pressure update solved every network tree it was
     /// offered simultaneously (and was offered at least one).
     bool lastUpdateSolvedByNewton() const
     { return newton_trees_attempted_ > 0 && newton_trees_solved_ == newton_trees_attempted_
              && newton_bounded_nodes_.empty(); }
 
-    /// See --network-newton-free-wells, --network-newton-group-rows and
-    /// --network-newton-safeguarded-step.
-    void useNetworkFreeWells(const bool on) { network_free_wells_ = on; }
+    /// See --network-newton-group-rows and --network-newton-safeguarded-step.
     void useNetworkGroupRows(const bool on) { network_group_rows_ = on; }
     void useNetworkSafeguardedStep(const bool on, const Scalar share)
     { network_safeguarded_step_ = on; network_safeguard_share_ = share; }
@@ -301,13 +294,8 @@ public:
     };
     void useNewtonGroupActiveSet(const bool on) { newton_group_active_set_ = on; }
     /// See --network-newton-active-set-actual-rates.
-    void useActiveSetActualRates(const bool on, const bool always = false)
-    {
-        as_actual_rates_ = on;
-        as_actual_rates_all_ = always;
-    }
-    /// See --network-newton-fixed-controls and --network-newton-check.
-    void useNewtonFixedControls(const bool on) { newton_fixed_controls_ = on; }
+    void useActiveSetActualRates(const bool on) { as_actual_rates_ = on; }
+    /// See --network-newton-exact-group-targets and --network-newton-check.
     void useNewtonExactTargets(const bool on) { newton_exact_targets_ = on; }
     void useNewtonCheck(const bool on) { newton_check_ = on; }
     /// Fixed-control solves: solves, extra decisions, fallbacks to switching.
@@ -490,14 +478,11 @@ protected:
     bool network_group_control_ = false;
     bool network_autochoke_ = false;
     bool network_complementarity_ = false;
-    bool network_free_wells_ = false;
     bool network_group_rows_ = false;
     bool network_safeguarded_step_ = false;
     Scalar network_safeguard_share_ = 0.0;
     bool newton_group_active_set_ = false;
     bool as_actual_rates_ = false;
-    bool as_actual_rates_all_ = false;
-    bool newton_fixed_controls_ = false;
     bool newton_exact_targets_ = false;
     bool newton_check_ = false;
     mutable long newton_fixed_solves_ = 0;
@@ -574,7 +559,6 @@ protected:
     int newton_max_iterations_ = 50;
     int newton_trees_attempted_ = 0;
     int newton_trees_solved_ = 0;
-    bool newton_full_step_ = true;
     /// What the simulator asks of a network solve. The tolerance is on the
     /// scaled residual, so it is dimensionless; past the iteration limit the
     /// relaxed update takes over for that sub-iteration. A solve whose residual

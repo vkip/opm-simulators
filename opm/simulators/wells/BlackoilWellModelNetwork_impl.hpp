@@ -208,23 +208,18 @@ update(const bool mandatory_network_balance,
         this->setNewtonMaxFailures(well_model_.param().network_newton_max_failures_);
         this->setNewtonPinBlockers(well_model_.param().network_newton_pin_blockers_);
         this->setNewtonMaxIterations(well_model_.param().network_newton_max_iterations_);
-        this->useNewtonFullStep(!well_model_.param().network_newton_damped_step_);
-        // The BHP from the solution belongs to the THP the well is given only
-        // when the wells get the solved pressures at once.
-        const bool bhp_resolve = solver_mode == "newton" && this->newtonFullStep()
-            && well_model_.param().network_newton_bhp_resolve_;
-        const bool skip_confirmation = solver_mode == "newton" && this->newtonFullStep()
+        // The wells get the solved production pressures at once, so the BHP from
+        // the solution belongs to the THP they are given.
+        const bool bhp_resolve = solver_mode == "newton";
+        const bool skip_confirmation = solver_mode == "newton"
             && well_model_.param().network_newton_skip_confirmation_;
         this->useNetworkComplementarity(well_model_.param().network_complementarity_);
-        this->useNetworkFreeWells(well_model_.param().network_newton_free_wells_);
         this->useNetworkGroupRows(well_model_.param().network_newton_group_rows_);
         this->useNetworkSafeguardedStep(well_model_.param().network_newton_safeguarded_step_,
                                         well_model_.param().network_newton_safeguard_share_);
         this->useNewtonGroupActiveSet(solver_mode == "newton"
                                       && well_model_.param().network_newton_group_active_set_);
-        this->useActiveSetActualRates(well_model_.param().network_newton_active_set_actual_rates_,
-                                      well_model_.param().network_newton_active_set_actual_rates_all_);
-        this->useNewtonFixedControls(well_model_.param().network_newton_fixed_controls_);
+        this->useActiveSetActualRates(well_model_.param().network_newton_active_set_actual_rates_);
         this->useNewtonExactTargets(well_model_.param().network_newton_exact_group_targets_);
         this->useNewtonCheck(well_model_.param().network_newton_check_);
         this->setGroupSwitchTolerance(well_model_.param().group_switch_tolerance_);
@@ -410,7 +405,7 @@ update(const bool mandatory_network_balance,
             const auto [solves, failed, seconds] = this->newtonSolveStats();
             OpmLog::debug(fmt::format("Network: {} simultaneous production solves so far, "
                                       "{} not converged, {:.2f} s", solves, failed, seconds));
-            if (this->newton_fixed_controls_) {
+            if (this->newton_exact_targets_) {
                 const auto [fixed, rounds, fallbacks] = this->newtonFixedStats();
                 OpmLog::debug(fmt::format("Network: {} fixed-control solves so far, {} re-decided, "
                                           "{} solved with switching instead", fixed, rounds, fallbacks));
