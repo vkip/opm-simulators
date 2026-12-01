@@ -263,18 +263,6 @@ namespace Opm
         this->linSys_.applyFinish(Ax);
     }
 
-    template <typename TypeTag>
-    void
-    MultisegmentWell<TypeTag>::
-    applyLocal(const BVector& x, BVector& Ax) const
-    {
-        if ((!this->isOperableAndSolvable() && !this->wellIsStopped()) ||
-            this->param_.matrix_add_well_contributions_) {
-            return;
-        }
-        this->linSys_.applyLocal(x, Ax);
-    }
-
 
 
 

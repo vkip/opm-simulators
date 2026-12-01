@@ -216,22 +216,6 @@ applyFinish(BVector& Ax) const
 
 template<class Scalar, typename IndexTraits, int numWellEq, int numEq>
 void MultisegmentWellEquations<Scalar, IndexTraits, numWellEq, numEq>::
-applyLocal(const BVector& x, BVector& Ax) const
-{
-    if constexpr (std::is_same_v<Scalar,double>) {
-        // Without local perforations C_k^T is empty, nothing to do.
-        if (Ax.size() == 0) {
-            return;
-        }
-        BVectorWell Bx(duneB_.N());
-        duneB_.mv(x, Bx);
-        const BVectorWell invDBx = mswellhelpers::applyUMFPack(*duneDSolver_, Bx);
-        duneC_.mmtv(invDBx, Ax);
-    }
-}
-
-template<class Scalar, typename IndexTraits, int numWellEq, int numEq>
-void MultisegmentWellEquations<Scalar, IndexTraits, numWellEq, numEq>::
 apply(BVector& r) const
 {
     if constexpr (std::is_same_v<Scalar,double>) {

@@ -232,10 +232,6 @@ public:
     virtual void applyStart(const BVector& x) const = 0;
     virtual void applyFinish(BVector& Ax) const = 0;
 
-    /// Ax = Ax - C_k D^-1 B_k x, using only the perforations on this process (no
-    /// communication). Same as apply(x, Ax) for wells that are not distributed.
-    virtual void applyLocal(const BVector& x, BVector& Ax) const = 0;
-
     /// r = r - C D^-1 Rw
     virtual void apply(BVector& r) const = 0;
 

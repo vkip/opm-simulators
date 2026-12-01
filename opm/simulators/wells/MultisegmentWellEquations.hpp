@@ -99,10 +99,6 @@ public:
     //! \brief Finish applying the linear operator: Ax = Ax - C^T D^-1 B x.
     void applyFinish(BVector& Ax) const;
 
-    //! \brief Apply the linear operator using the perforations on this process only,
-    //!        i.e. Ax = Ax - C_k^T D^-1 B_k x. Needs no communication.
-    void applyLocal(const BVector& x, BVector& Ax) const;
-
     //! \brief Apply linear operator to vector.
     void apply(BVector& r) const;
 
