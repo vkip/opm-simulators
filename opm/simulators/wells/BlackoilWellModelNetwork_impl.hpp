@@ -196,7 +196,7 @@ update(const bool mandatory_network_balance,
         if (solver_mode != "fixedpoint" && solver_mode != "newton") {
             OPM_DEFLOG_THROW(std::runtime_error,
                              "Invalid value '" + solver_mode + "' for --network-solver; "
-                             "expected fixedpoint or newton", deferred_logger);
+                             "expected fixedpoint, newton or newton-hybrid", deferred_logger);
         }
         this->useNewtonSolver(solver_mode == "newton");
         // A differenced Jacobian is too coarse for stiff wells (a tenth of a bar
