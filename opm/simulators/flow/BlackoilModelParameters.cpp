@@ -167,11 +167,6 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     nupcol_group_rate_tolerance_ = Parameters::Get<Parameters::NupcolGroupRateTolerance<Scalar>>();
     well_group_constraints_max_iterations_ = Parameters::Get<Parameters::WellGroupConstraintsMaxIterations>();
     group_control_fraction_tolerance_ = Parameters::Get<Parameters::GroupControlFractionTolerance<Scalar>>();
-    enable_group_tree_balancer_ = Parameters::Get<Parameters::EnableGroupTreeBalancer>();
-    network_group_tree_balancer_ = Parameters::Get<Parameters::NetworkGroupTreeBalancer>();
-    network_group_tree_balancer_backpressure_ =
-        Parameters::Get<Parameters::NetworkGroupTreeBalancerBackpressure>();
-    group_tree_balancer_tolerance_ = Parameters::Get<Parameters::GroupTreeBalancerTolerance<Scalar>>();
 }
 
 template<class Scalar>
@@ -416,7 +411,7 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "current node pressure");
     Parameters::Register<Parameters::NetworkBackpressureGroupAware>
         ("In the back-pressure of a producer's own rate (--network-backpressure-operability, "
-         "--well-test-network-precheck, the group tree balancer), let the rest of the network "
+         "--well-test-network-precheck), let the rest of the network "
          "respond: with --network-solver=newton, from the last solved network (group rows, pools "
          "and the other wells' tubing included); otherwise the other group-controlled wells of "
          "its controlling group give up what it adds in the group target's phase");
@@ -560,22 +555,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
 
     Parameters::Register<Parameters::GroupControlFractionTolerance<Scalar>>
         ("Tolerance for minimal allowed fraction for controlled phase before employing a fallback control");
-
-    Parameters::Register<Parameters::EnableGroupTreeBalancer>
-        ("Enable the production group-tree balancing predictor (runs before the standard "
-         "well/group control update loop)");
-    Parameters::Register<Parameters::NetworkGroupTreeBalancer>
-        ("Run the production group-tree balancer once before each network sub-iteration, so "
-         "the network solve sees group targets balanced at the current node pressures. "
-         "Intended with --network-solver=newton --network-newton-skip-confirmation=true, "
-         "where that is one balance per network update");
-    Parameters::Register<Parameters::NetworkGroupTreeBalancerBackpressure>
-        ("With --network-group-tree-balancer: limit each network well, for the balancer, to "
-         "the rate it can produce against its own back-pressure -- the rate at which its THP "
-         "potential at the node pressure of the last network solve, raised by its own rate "
-         "change with the rest of the network fixed, equals that rate");
-    Parameters::Register<Parameters::GroupTreeBalancerTolerance<Scalar>>
-        ("Relative convergence tolerance for the production group-tree balancer");
 
     // if openMP is available, use two threads per mpi rank by default
 #if _OPENMP

@@ -229,8 +229,6 @@ update(const bool mandatory_network_balance,
         this->useNewtonCheck(well_model_.param().network_newton_check_);
         this->setGroupSwitchTolerance(well_model_.param().group_switch_tolerance_);
         this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
-        this->useBalancerBackpressure(well_model_.param().network_group_tree_balancer_
-                                      && well_model_.param().network_group_tree_balancer_backpressure_);
         this->useBackpressureGroupAware(well_model_.param().network_backpressure_group_aware_);
         // Every rank solves the same system; one writes it.
         this->dumpNetworkFailuresTo(well_model_.comm().rank() == 0
@@ -266,17 +264,7 @@ update(const bool mandatory_network_balance,
         }
 
         bool more_network_sub_update = false;
-        const bool balance_group_tree = well_model_.param().network_group_tree_balancer_
-            && has_domain(/*production=*/true);
         for (int i = 0; i < max_number_of_sub_iterations; i++) {
-            if (balance_group_tree) {
-                // Group targets balanced at the current node pressures, so the
-                // network solve pins the group-controlled wells at rates the
-                // group tree can deliver. The newton path has just refreshed
-                // every IPR before the first sub-iteration.
-                well_model_.balanceProductionGroupTree(/*refresh_ipr=*/!(solver_mode == "newton" && i == 0),
-                                                       deferred_logger);
-            }
             const auto local_network_imbalance =
                 this->updatePressures(episodeIdx,
                                       network_pressure_update_damping_factor,
@@ -427,11 +415,6 @@ update(const bool mandatory_network_balance,
                 OpmLog::debug(fmt::format("Network: {} fixed-control solves so far, {} re-decided, "
                                           "{} solved with switching instead", fixed, rounds, fallbacks));
             }
-        }
-        if (balance_group_tree && comm.rank() == 0) {
-            const auto [balances, seconds] = well_model_.groupTreeBalanceStats();
-            OpmLog::debug(fmt::format("Network: {} group tree balances so far, {:.2f} s",
-                                      balances, seconds));
         }
     }
     return { more_network_update, network_imbalance };
