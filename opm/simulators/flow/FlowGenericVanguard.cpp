@@ -167,6 +167,7 @@ FlowGenericVanguard::FlowGenericVanguard(SimulationModelParams&& params)
     zoltanPhgEdgeSizeThreshold_ = Parameters::Get<Parameters::ZoltanPhgEdgeSizeThreshold>();
     metisParams_ = Parameters::Get<Parameters::MetisParams>();
 
+    applyDistributedWellDefaults();
     partitionWellWeight_ = Parameters::Get<Parameters::PartitionWellWeight>();
     partitionWellEdgeWeight_ = Parameters::Get<Parameters::PartitionWellEdgeWeight>();
     if (partitionWellWeight_ < 0 || partitionWellEdgeWeight_ < 0) {
@@ -188,6 +189,17 @@ FlowGenericVanguard::FlowGenericVanguard(SimulationModelParams&& params)
     }
 
     useMultisegmentWell_ = Parameters::Get<Parameters::UseMultisegmentWell>();
+}
+
+void FlowGenericVanguard::applyDistributedWellDefaults()
+{
+#if HAVE_MPI
+    // The weights tested on two field models (well work of one segment = 50 cells).
+    if (Parameters::Get<Parameters::AllowDistributedWells>()) {
+        Parameters::SetDefault<Parameters::PartitionWellWeight>(50.0);
+        Parameters::SetDefault<Parameters::PartitionWellEdgeWeight>(30.0);
+    }
+#endif // HAVE_MPI
 }
 
 FlowGenericVanguard::SimulationModelParams
@@ -560,13 +572,15 @@ void FlowGenericVanguard::registerParameters_()
          "cell per well segment (a standard well counts as one segment). The "
          "work of a well is its number of segments averaged over the simulated "
          "time while the well is open. "
-         "0 (the default) ignores the well work. Only used with "
+         "0 ignores the well work. The default is 0, and 50 with "
+         "--allow-distributed-wells=true. Only used with "
          "--partition-method=zoltanwell.");
     Parameters::Register<Parameters::PartitionWellEdgeWeight>
         ("With --allow-distributed-wells=true: weight of graph edges added between "
          "consecutive connections of each well, in units of the median edge weight "
          "of the grid graph. Larger values make the partitioner split fewer wells "
-         "and over fewer processes. 0 (the default) adds no edges. Only used with "
+         "and over fewer processes. 0 adds no edges. The default is 30 with "
+         "--allow-distributed-wells=true. Only used with "
          "--partition-method=zoltanwell.");
     Parameters::Register<Parameters::ExternalPartition>
         ("Name of file from which to load an externally generated "
