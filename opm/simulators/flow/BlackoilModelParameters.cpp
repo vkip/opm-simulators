@@ -142,7 +142,6 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     nldd_num_initial_newton_iter_ = Parameters::Get<Parameters::NlddNumInitialNewtonIter>();
     nldd_relative_mobility_change_tol_ = Parameters::Get<Parameters::NlddRelativeMobilityChangeTol<Scalar>>();
     nldd_num_overlap_layers_ = Parameters::Get<Parameters::NlddNumOverlapLayers>();
-    nldd_rank_local_distributed_wells_ = Parameters::Get<Parameters::NlddRankLocalDistributedWells>();
     num_local_domains_ = Parameters::Get<Parameters::NumLocalDomains>();
     local_domains_partition_imbalance_ = std::max(Scalar{1.0}, Parameters::Get<Parameters::LocalDomainsPartitioningImbalance<Scalar>>());
     local_domains_partition_method_ = Parameters::Get<Parameters::LocalDomainsPartitioningMethod>();
@@ -522,12 +521,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Number of layers of overlap cells added around each NLDD subdomain. "
          "Overlap cells are solved for in the local problem, but are owned by "
          "another subdomain. Overlap is not extended across MPI ranks.");
-    Parameters::Register<Parameters::NlddRankLocalDistributedWells>
-        ("With the NLDD solver, solve each process's part of a well distributed over "
-         "several processes in its subdomain, with the other processes' part linearised "
-         "around the last global iteration (multisegment wells not in thermal or brine "
-         "runs). Otherwise distributed wells keep their bottom-hole or segment pressures "
-         "in the subdomain solves.");
     Parameters::Register<Parameters::NumLocalDomains>
         ("Number of local domains for NLDD nonlinear solver.");
     Parameters::Register<Parameters::LocalDomainsPartitioningImbalance<Scalar>>
