@@ -194,6 +194,7 @@ namespace Opm {
                     }
                     return EXIT_FAILURE;
                 }
+                FlowGenericVanguard::applyDistributedWellDefaults();
 
                 // deal with --print-parameters and unknown parameters.
                 if (Parameters::Get<Parameters::PrintParameters>() == 1) {
