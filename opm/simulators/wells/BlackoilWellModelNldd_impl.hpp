@@ -304,7 +304,7 @@ setupDomains(const std::vector<Domain>& domains)
     std::ranges::transform(domains, std::back_inserter(genDomains),
                            [](const auto& domain)
                            { return static_cast<const SubDomainIndices*>(&domain); });
-    this->calcDomains(genDomains, wellModel_.param().nldd_rank_local_distributed_wells_);
+    this->calcDomains(genDomains);
 }
 
 } // namespace Opm

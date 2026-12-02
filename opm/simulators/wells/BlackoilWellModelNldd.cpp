@@ -60,8 +60,7 @@ setPrimaryVarsDomain(const int domainIdx, const std::vector<Scalar>& vars)
 template<typename Scalar, typename IndexTraits>
 void
 BlackoilWellModelNlddGeneric<Scalar, IndexTraits>::
-findWellDomains(const std::vector<const SubDomainIndices*>& domains,
-                const bool rank_local_distributed_wells)
+findWellDomains(const std::vector<const SubDomainIndices*>& domains)
 {
     // TODO: This loop nest may be slow for very large numbers of
     // domains and wells, but that has not been observed on tests so
@@ -73,8 +72,7 @@ findWellDomains(const std::vector<const SubDomainIndices*>& domains,
         // distributed well's equations need its processes together, unless
         // each process solves its part on its own.
         const bool distributed = wellPtr->parallelWellInfo().communication().size() > 1;
-        if (distributed && (wellPtr->cells().empty() || !rank_local_distributed_wells
-                            || !wellPtr->supportsRankLocalSolve())) {
+        if (distributed && (wellPtr->cells().empty() || !wellPtr->supportsRankLocalSolve())) {
             this->well_domain_[wellPtr->name()] = globalOnlyDomain;
             continue;
         }
@@ -170,13 +168,12 @@ calcLocalIndices(const std::vector<const SubDomainIndices*>& domains)
 template<typename Scalar, typename IndexTraits>
 void
 BlackoilWellModelNlddGeneric<Scalar, IndexTraits>::
-calcDomains(const std::vector<const SubDomainIndices*>& domains,
-            const bool rank_local_distributed_wells)
+calcDomains(const std::vector<const SubDomainIndices*>& domains)
 {
     const Opm::Parallel::Communication& comm = genWellModel_.comm();
 
     OPM_BEGIN_PARALLEL_TRY_CATCH();
-    this->findWellDomains(domains, rank_local_distributed_wells);
+    this->findWellDomains(domains);
     OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::setupDomains(): "
                                "well found on multiple domains.", comm);
 
