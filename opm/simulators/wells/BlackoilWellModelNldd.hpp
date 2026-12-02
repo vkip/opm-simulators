@@ -64,14 +64,12 @@ protected:
         : genWellModel_(model)
     {}
 
-    void calcDomains(const std::vector<const SubDomainIndices*>& domains,
-                     const bool rank_local_distributed_wells);
+    void calcDomains(const std::vector<const SubDomainIndices*>& domains);
 
 private:
     void logDomains() const;
 
-    void findWellDomains(const std::vector<const SubDomainIndices*>& domains,
-                         const bool rank_local_distributed_wells);
+    void findWellDomains(const std::vector<const SubDomainIndices*>& domains);
 
     void calcLocalIndices(const std::vector<const SubDomainIndices*>& domains);
 
