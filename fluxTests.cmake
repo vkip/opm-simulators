@@ -56,7 +56,7 @@ if (BUILD_FLOW)
       -i ${PROJECT_SOURCE_DIR}/tests/flux
       -r ${_flux_result_path}
       -f FLUX_DUMP_SMOKE
-      -p "${PROJECT_BINARY_DIR}/bin/flux_smoke_shape_check FLUX_DUMP_SMOKE.FLUX 10 1 10 10 1 5 FLUX"
+      -p "${PROJECT_BINARY_DIR}/bin/flux_smoke_shape_check FLUX_DUMP_SMOKE.FLUX 10 1 10 10 1 5 PRESSURE"
   )
 
   set(_flux_multi_result_path ${PROJECT_BINARY_DIR}/tests/results/flux/flow_blackoil+flux_dump_multi_smoke)
@@ -69,7 +69,7 @@ if (BUILD_FLOW)
       -i ${PROJECT_SOURCE_DIR}/tests/flux
       -r ${_flux_multi_result_path}
       -f FLUX_DUMP_MULTI_SMOKE
-      -p "${PROJECT_BINARY_DIR}/bin/flux_smoke_shape_check FLUX_DUMP_MULTI_SMOKE.FLUX0001 10 1 10 10 1 5 FLUX FLUX_DUMP_MULTI_SMOKE.FLUX0002 10 1 10 1 1 10 FLUX"
+      -p "${PROJECT_BINARY_DIR}/bin/flux_smoke_shape_check FLUX_DUMP_MULTI_SMOKE.FLUX0001 10 1 10 10 1 5 PRESSURE FLUX_DUMP_MULTI_SMOKE.FLUX0002 10 1 10 1 1 10 PRESSURE"
   )
 
   set(_flux_pressure_result_path ${PROJECT_BINARY_DIR}/tests/results/flux/flow_blackoil+flux_dump_pressure_smoke)
@@ -98,17 +98,17 @@ if (BUILD_FLOW)
       -p "${PROJECT_BINARY_DIR}/bin/flux_smoke_shape_check FLUX_DUMP_BOTH_SMOKE.FLUX 10 1 10 10 1 5 BOTH"
   )
 
+  # The driver needs a run that succeeds; the rejected deck is run from the
+  # post-script.
   set(_flux_invalid_type_result_path ${PROJECT_BINARY_DIR}/tests/results/flux/flow_blackoil+flux_dump_invalid_type_smoke)
   opm_add_test(flux_dump_invalid_type_smoke
-    DEPENDS
-      flux_smoke_shape_check
     EXE_TARGET
       flow_blackoil
     DRIVER_ARGS
       -i ${PROJECT_SOURCE_DIR}/tests/flux
       -r ${_flux_invalid_type_result_path}
-      -f FLUX_DUMP_INVALID_TYPE_SMOKE
-      -p "bash ${PROJECT_SOURCE_DIR}/tests/check-flux-invalid-type-smoke.sh ${PROJECT_BINARY_DIR}/bin/flux_smoke_shape_check"
+      -f FLUX_DUMP_PRESSURE_SMOKE
+      -p "bash ${PROJECT_SOURCE_DIR}/tests/check-flux-invalid-type-smoke.sh ${PROJECT_BINARY_DIR}/bin/flow_blackoil ${PROJECT_SOURCE_DIR}/tests/flux/FLUX_DUMP_INVALID_TYPE_SMOKE.DATA"
   )
 
   # FLUXNUM without DUMPFLUX is an ordinary run.
@@ -768,6 +768,20 @@ if (BUILD_FLOW)
         -r ${_twowell_useflux_cadence_result_path}
         -f TWOWELL_DUMPFLUX_FLUX_1D
         -p "bash ${PROJECT_SOURCE_DIR}/tests/check-twowell-useflux-cadence-smoke.sh ${PROJECT_BINARY_DIR}/bin/flow_blackoil ${OPM_COMPARE_ECL_BIN} ${PROJECT_SOURCE_DIR}/tests/data/sector/TWOWELL_DUMPFLUX_FLUX_1D.DATA ${PROJECT_SOURCE_DIR}/tests/data/sector/TWOWELL_USEFLUX_FLUX_1D.DATA"
+    )
+  endif()
+
+  # A thermal sector, run on both kinds of boundary from one parent file.
+  if(OPM_SUMMARY_BIN)
+    set(_useflux_thermal_result_path ${PROJECT_BINARY_DIR}/tests/results/flux/flow_energy+useflux_thermal_smoke)
+    opm_add_test(useflux_thermal_smoke
+      EXE_TARGET
+        flow_energy
+      DRIVER_ARGS
+        -i ${PROJECT_SOURCE_DIR}/tests/data/sector
+        -r ${_useflux_thermal_result_path}
+        -f TWOWELL_DUMPFLUX_THERMAL_1D
+        -p "bash ${PROJECT_SOURCE_DIR}/tests/check-useflux-thermal-smoke.sh ${PROJECT_BINARY_DIR}/bin/flow_energy ${OPM_SUMMARY_BIN} ${PROJECT_SOURCE_DIR}/tests/data/sector/TWOWELL_USEFLUX_THERMAL_1D.DATA"
     )
   endif()
 endif()

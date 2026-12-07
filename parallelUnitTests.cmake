@@ -24,6 +24,15 @@ opm_add_test(test_compequil_invalid_eqlnum_np2
     2
 )
 
+opm_add_test(test_compequil_solvd_np2
+  EXE_TARGET
+    test_compequil_solvd
+  DRIVER_ARGS
+    -n 2
+  PROCESSORS
+    2
+)
+
 opm_add_test(test_gatherconvergencereport
   DEPENDS
     opmsimulators
@@ -223,6 +232,17 @@ foreach(NPROC 2 3 4)
       -n ${NPROC}
     TEST_ARGS
       --run_test=Parallel/*
+    PROCESSORS
+      ${NPROC}
+  )
+endforeach()
+
+foreach(NPROC 2 3 4)
+  opm_add_test(test_parallel_numaquifer_equilibration_check_np${NPROC}
+    EXE_TARGET
+      test_NumericalAquiferEquilibrationCheck
+    DRIVER_ARGS
+      -n ${NPROC}
     PROCESSORS
       ${NPROC}
   )

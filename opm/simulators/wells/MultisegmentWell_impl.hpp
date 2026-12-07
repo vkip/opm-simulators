@@ -1268,8 +1268,7 @@ namespace Opm
         WellInterface<TypeTag>::getMobility(simulator, local_perf_index, mob, obtain, deferred_logger);
 
         const auto perf_ecl_index = this->perforationData()[local_perf_index].ecl_index;
-        if (this->isInjector() && this->well_ecl_.getInjMultMode() != Well::InjMultMode::NONE &&
-            perf_ecl_index != AUX_PERFORATION_ECL_INDEX) {
+        if (this->well_ecl_.hasActiveInjMult() && perf_ecl_index != AUX_PERFORATION_ECL_INDEX) {
             const Connection& con = this->well_ecl_.getConnections()[perf_ecl_index];
             const int seg = this->segmentNumberToIndex(con.segment());
             // from the reference results, it looks like MSW uses segment pressure instead of BHP here
@@ -1309,7 +1308,7 @@ namespace Opm
     template<typename TypeTag>
     void
     MultisegmentWell<TypeTag>::
-    checkOperabilityUnderBHPLimit(const WellStateType& /*well_state*/,
+    checkOperabilityUnderBHPLimit(const WellStateType& well_state,
                                   const Simulator& simulator,
                                   DeferredLogger& deferred_logger)
     {
@@ -1350,7 +1349,7 @@ namespace Opm
                 const Scalar thp = WellBhpThpCalculator(*this).calculateThpFromBhp(well_rates_bhp_limit,
                                                                                    bhp_limit,
                                                                                    this->getRefDensity(),
-                                                                                   this->wellEcl().alq_value(summaryState),
+                                                                                   this->getALQ(well_state),
                                                                                    thp_limit,
                                                                                    deferred_logger);
                 if ( (this->isProducer() && thp < thp_limit) || (this->isInjector() && thp > thp_limit) ) {
@@ -2643,7 +2642,7 @@ namespace Opm
         }
 
         typename FluidSystem::template ParameterCache<ValueType> paramCache;
-        paramCache.setRegionIndex(fluid_state.pvtRegionIndex());
+        paramCache.setPvtRegionIndex(fluid_state.pvtRegionIndex());
         for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
             if (!FluidSystem::phaseIsActive(phaseIdx)) {
                 continue;

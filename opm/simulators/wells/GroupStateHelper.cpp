@@ -19,6 +19,7 @@
 
 #include <config.h>
 #include <opm/simulators/wells/GroupStateHelper.hpp>
+#include <opm/simulators/wells/GroupControlRetention.hpp>
 
 #include <opm/common/TimingMacros.hpp>
 #include <opm/input/eclipse/Schedule/GasLiftOpt.hpp>
@@ -113,7 +114,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsInj(const std::strin
                                                                const Phase injection_phase,
                                                                const Scalar efficiency_factor,
                                                                const std::vector<Scalar>& resv_coeff,
-                                                               const bool check_guide_rate) const
+                                                               const bool check_guide_rate,
+                                                               const bool assume_fld_control) const
 {
     // When called for a well ('name' is a well name), 'parent'
     // will be the name of 'group'. But if we recurse, 'name' and
@@ -124,7 +126,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsInj(const std::strin
     // of the child of group.
 
     // NOTE: if name is a group, the rates-argument is the portion of the 'full' group rates that
-    // is potentially available for control by an ancestor, i.e. full rates minus reduction rates
+    // is potentially available for control by an ancestor, i.e. full rates minus reduction rates.
+    // If assume_fld_control is true, it is the full group rates.
 
     auto current_group_control = this->groupState().injection_control(group.name(), injection_phase);
 
@@ -143,7 +146,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsInj(const std::strin
                                               injection_phase,
                                               efficiency_factor * group.getGroupEfficiencyFactor(),
                                               resv_coeff,
-                                              check_guide_rate);
+                                              check_guide_rate,
+                                              assume_fld_control);
     }
 
     // This can be false for FLD-controlled groups, we must therefore
@@ -164,7 +168,8 @@ GroupStateHelper<Scalar, IndexTraits>::checkGroupConstraintsInj(const std::strin
                                                  &this->guide_rate_,
                                                  this->getInjectionGuideTargetMode(injection_phase),
                                                  /*is_producer=*/false,
-                                                 injection_phase};
+                                                 injection_phase,
+                                                 /*assumed_fld_group=*/assume_fld_control ? name : std::string{}};
 
     auto local_fraction_lambda = [&](const std::string& child) { return fcalc.localFraction(child, name); };
 
@@ -1345,25 +1350,32 @@ updateNONEProductionGroups()
 #endif
 
     for (std::size_t i = 0; i < num_gpc; ++i) {
-        if (production_control_used[i] > 0) {
-            continue;
-        }
         const auto& gname = gnames[i];
-        if (group_state.production_control(gname) == Group::ProductionCMode::NONE ||
-            group_state.production_control(gname) == Group::ProductionCMode::FLD) {
-            continue;
-        }
-        // Gas lift optimization requires non-NONE/FLD control mode
-        if (glo.active() && glo.has_group(gname)) {
-            continue;
-        }
+        std::optional<ReservoirCoupling::GrupSlav::FilterFlag> master_target_filter;
 #ifdef RESERVOIR_COUPLING_ENABLED
+        // A slave group with a target from the master has the master's control mode, set in
+        // the first time step of the sync step, and the later time steps need it.
+        if (this->isReservoirCouplingSlave()
+            && this->reservoirCouplingSlave().hasMasterProductionTarget(gname))
+        {
+            const auto master_cmode = this->reservoirCouplingSlave().masterProductionTarget(gname).second;
+            master_target_filter = this->getProductionFilterFlag_(gname, master_cmode);
+        }
         // RC master hierarchy groups distribute targets to slaves —
         // do not reset their production control to NONE
-        if (rc_hierarchy.count(gname) > 0) {
+        const bool rc_master_hierarchy = rc_hierarchy.count(gname) > 0;
+#else
+        const bool rc_master_hierarchy = false;
+#endif
+        // Gas lift optimization requires non-NONE/FLD control mode
+        const bool gas_lift_group = glo.active() && glo.has_group(gname);
+        if (GroupStateHelpers::keepsProductionControl(/*field_or_none=*/group_state.has_field_or_none_control(gname),
+                                                      /*targeted=*/production_control_used[i] > 0,
+                                                      /*gas_lift_group=*/gas_lift_group,
+                                                      /*rc_master_hierarchy=*/rc_master_hierarchy,
+                                                      /*master_target_filter=*/master_target_filter)) {
             continue;
         }
-#endif
         if (this->comm_.rank() == 0) {
             this->deferredLogger().info(
                 "Production group " + gname

@@ -1,4 +1,4 @@
--- Invalid FLUXTYPE smoke test verifying fallback to FLUX mode.
+-- An unknown FLUXTYPE value must stop the run.
 
 RUNSPEC
 

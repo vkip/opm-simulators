@@ -122,7 +122,7 @@ void setupConforming(const std::string& filename)
     Opm::setupParameters_<TypeTag>(sizeof(argv) / sizeof(argv[0]), argv,
                                    /*registerParams=*/false, /*allowUnused=*/false,
                                    /*handleHelp=*/true, /*myRank=*/0);
-    Opm::FlowGenericVanguard::readDeck(filename, "low");
+    Opm::FlowGenericVanguard::readDeck(filename, /*ignoredKeywords=*/"", "low");
 }
 
 } // Anonymous namespace

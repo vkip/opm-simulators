@@ -179,7 +179,8 @@ public:
     /*!
      * \brief Return compressed index from cartesian index
      *
-     * \return compressed index of cell is in interior, -1 otherwise
+     * \return compressed index of cell if it is on this process, interior
+     *         or overlap, -1 otherwise
      *
      */
     int compressedIndex(int cartesianCellIdx) const
@@ -251,6 +252,17 @@ public:
     Scalar cellCenterDepth(unsigned globalSpaceIdx) const
     {
         return cellCenterDepth_[globalSpaceIdx];
+    }
+
+    /*!
+     * \brief Whether DEPTH was assigned in the EDIT section (same on all ranks).
+     */
+    bool cellDepthsEdited() const
+    {
+        const auto& comm = this->gridView().comm();
+        int depthEdited = (comm.rank() == 0)
+            && this->eclState().globalFieldProps().depth_edited();
+        return comm.max(depthEdited) != 0;
     }
 
     const std::vector<Scalar>& cellCenterDepths() const
@@ -354,6 +366,13 @@ protected:
     {
         std::size_t num_cells = asImp_().grid().leafGridView().size(0);
         is_interior_.resize(num_cells);
+        // Rebuilt after LGRs are added, when the leaf numbering has changed.
+        cartesianToCompressed_.clear();
+
+        // May run again after the grid changed (local refinement), so start
+        // from scratch rather than leaving entries for cells that no longer
+        // exist in the leaf.
+        cartesianToCompressed_.clear();
 
         // May run again after the grid changed (local refinement), so start
         // from scratch rather than leaving entries for cells that no longer

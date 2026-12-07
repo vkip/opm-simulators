@@ -25,6 +25,7 @@
 
 #include <opm/input/eclipse/Schedule/Action/State.hpp>
 #include <opm/input/eclipse/EclipseState/SummaryConfig/SummaryConfig.hpp>
+#include <opm/input/eclipse/Schedule/Events.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
 #include <opm/input/eclipse/Schedule/UDQ/UDQState.hpp>
 
@@ -156,7 +157,7 @@ TEST_FOR_TYPE_NAMED(WFC, WellFilterCake)
 BOOST_AUTO_TEST_CASE(EnabledTemperatureModel)
 {
     using TypeTag = Opm::Properties::TTag::TestSequentialTemperatureTypeTag;
-    Opm::FlowGenericVanguard::readDeck("GLIFT1.DATA");
+    Opm::FlowGenericVanguard::readDeck("GLIFT1.DATA", /*ignoredKeywords=*/"");
     using Simulator = Opm::GetPropType<TypeTag, Opm::Properties::Simulator>;
     Simulator simulator;
     auto data_out = Opm::TemperatureModel<TypeTag>::serializationTestObject(simulator);
@@ -364,6 +365,11 @@ public:
             nupcol_wgstate_.well_state = WellState<double, IndexTraits>(dummy);
         }
     }
+
+    using BlackoilWellModelGeneric<double, IndexTraits>::closeWellForRetry;
+    using BlackoilWellModelGeneric<double, IndexTraits>::honorOpenRequest;
+
+    void setRollbackEnabled(bool value) { enable_state_rollback_ = value; }
 
     void setSerializationTestData()
     {
@@ -611,6 +617,59 @@ BOOST_AUTO_TEST_CASE(FlowGenericTracerModelFem)
 }
 #endif // HAVE_DUNE_FEM
 
+BOOST_AUTO_TEST_CASE(RestoredClosureIsNotARetryClosure)
+{
+    Opm::Schedule schedule{};
+    Opm::SummaryState summary;
+    Opm::EclipseState es;
+    Opm::PhaseUsage phaseUsage;
+    Opm::Parallel::Communication comm;
+    Opm::BlackoilWellModelGasLiftGenericTest gaslift;
+    Opm::BlackoilWellModelGenericTest model{schedule, gaslift, summary, es, phaseUsage, comm, false};
+
+    // Restart reconstruction and a failed-attempt closure can have identical
+    // timestamps and reasons. Only the latter must block a schedule OPEN.
+    constexpr double restart_time = 2 * 86400.0;
+    model.wellTestState().close_well("RESTORED", Opm::WellTestConfig::Reason::PHYSICAL,
+                                    restart_time);
+    model.closeWellForRetry("FAILING", restart_time);
+    BOOST_CHECK_EQUAL(model.wellTestState().lastTestTime("RESTORED"), restart_time);
+    BOOST_CHECK_EQUAL(model.wellTestState().lastTestTime("FAILING"), restart_time);
+    BOOST_CHECK(!model.wasClosedForRetry("RESTORED"));
+    BOOST_CHECK(model.wasClosedForRetry("FAILING"));
+    BOOST_CHECK(!model.wasDynamicallyShutThisTimeStep("FAILING"));
+
+    // Further failed attempts must not discard the retry guard. Closure state
+    // is restored separately by the normal well-state recovery path.
+    model.setRollbackEnabled(true);
+    model.advanceTimeLevel();
+    model.closeWellForRetry("ANOTHER_FAILING", restart_time);
+    model.updateFailed();
+    BOOST_CHECK(model.wasClosedForRetry("FAILING"));
+    BOOST_CHECK(model.wasClosedForRetry("ANOTHER_FAILING"));
+    BOOST_CHECK(!model.wasClosedForRetry("RESTORED"));
+
+    // Precondition: both wells are still closed before the OPEN request.
+    BOOST_CHECK(model.wellTestState().well_is_closed("RESTORED"));
+    BOOST_CHECK(model.wellTestState().well_is_closed("FAILING"));
+
+    // OPEN must reopen the restored well while the retry-closed well stays shut.
+    Opm::Events restored_events;
+    restored_events.addEvent(Opm::ScheduleEvents::REQUEST_OPEN_WELL);
+    model.honorOpenRequest("RESTORED", restored_events, restart_time);
+
+    Opm::Events failing_events;
+    failing_events.addEvent(Opm::ScheduleEvents::REQUEST_OPEN_WELL);
+    model.honorOpenRequest("FAILING", failing_events, restart_time);
+
+    BOOST_CHECK(!model.wellTestState().well_is_closed("RESTORED"));
+    BOOST_CHECK(model.wellTestState().well_is_closed("FAILING"));
+    // Both requests are consumed.
+    BOOST_CHECK(!restored_events.hasEvent(Opm::ScheduleEvents::REQUEST_OPEN_WELL));
+    BOOST_CHECK(!failing_events.hasEvent(Opm::ScheduleEvents::REQUEST_OPEN_WELL));
+}
+
+
 namespace Opm {
 
 class TBatchExport : public TracerModel<Properties::TTag::TestTypeTag> {
@@ -651,7 +710,7 @@ BOOST_GLOBAL_FIXTURE(AquiferFixture);
 BOOST_AUTO_TEST_CASE(TYPE) \
 { \
     using TT = Opm::Properties::TTag::TestRestartTypeTag; \
-    Opm::FlowGenericVanguard::readDeck("GLIFT1.DATA"); \
+    Opm::FlowGenericVanguard::readDeck("GLIFT1.DATA", /*ignoredKeywords=*/""); \
     using Simulator = Opm::GetPropType<TT, Opm::Properties::Simulator>; \
     Simulator sim; \
     auto data_out = Opm::TYPE<TT>::serializationTestObject(sim); \
@@ -672,7 +731,7 @@ TEST_FOR_AQUIFER(AquiferFetkovich)
 BOOST_AUTO_TEST_CASE(AquiferNumerical)
 {
     using TT = Opm::Properties::TTag::TestRestartTypeTag;
-    Opm::FlowGenericVanguard::readDeck("GLIFT1.DATA");
+    Opm::FlowGenericVanguard::readDeck("GLIFT1.DATA", /*ignoredKeywords=*/"");
     using Simulator = Opm::GetPropType<TT, Opm::Properties::Simulator>;
     Simulator sim;
     auto data_out = Opm::AquiferNumerical<TT>::serializationTestObject(sim);
@@ -690,7 +749,7 @@ BOOST_AUTO_TEST_CASE(AquiferNumerical)
 BOOST_AUTO_TEST_CASE(AquiferConstantFlux)
 {
     using TT = Opm::Properties::TTag::TestRestartTypeTag;
-    Opm::FlowGenericVanguard::readDeck("GLIFT1.DATA");
+    Opm::FlowGenericVanguard::readDeck("GLIFT1.DATA", /*ignoredKeywords=*/"");
     using Simulator = Opm::GetPropType<TT, Opm::Properties::Simulator>;
     Simulator sim;
     auto data_out = Opm::AquiferConstantFlux<TT>::serializationTestObject(sim);

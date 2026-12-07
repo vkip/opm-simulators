@@ -969,6 +969,7 @@ void Opm::readDeck(Opm::Parallel::Communication    comm,
                    const std::string&              parsingStrictness,
                    const std::string&              actionParsingStrictness,
                    const std::string&              inputSkipMode,
+                   const std::string&              ignoredKeywords,
                    const bool                      initFromRestart,
                    const bool                      checkDeck,
                    const bool                      keepKeywords,
@@ -999,12 +1000,15 @@ void Opm::readDeck(Opm::Parallel::Communication    comm,
                 parseContext->update(ParseContext::SCHEDULE_GCONSALE_INVALID_INJECTION, InputErrorAction::WARN);
             }
             parseContext->setInputSkipMode(inputSkipMode);
+            ignoreKeywords(*parseContext, ignoredKeywords);
             readOnIORank(comm, deckFilename, parseContext.get(),
                          eclipseState, schedule, udqState, actionState, wtestState,
                          summaryConfig, std::move(python), initFromRestart,
                          checkDeck, treatCriticalAsNonCritical, lowActionParsingStrictness,
                          keepKeywords, outputInterval, *errorGuard, slaveMode,
                          aquiferMode);
+
+            assert(eclipseState);
 
             assert(eclipseState);
 
@@ -1096,6 +1100,16 @@ std::unique_ptr<Opm::ParseContext> Opm::setupParseContext(const bool strictParsi
         parseContext->update(InputErrorAction::DELAYED_EXIT1);
 
     return parseContext;
+}
+
+void Opm::ignoreKeywords(ParseContext& parseContext, const std::string& keywords)
+{
+    for (const auto& entry : split_string(keywords, ':')) {
+        const auto keyword = trim_copy(entry);
+        if (!keyword.empty()) {
+            parseContext.ignoreKeyword(keyword);
+        }
+    }
 }
 
 void Opm::setupStreamLogging(const std::string& stdout_log_id)

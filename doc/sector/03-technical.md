@@ -81,14 +81,18 @@ For a pressure boundary, `updateFluxDumpers_()` records for every face the
 state of the exterior cell at the end of the record's interval:
 
 * pressure of the oil phase, or of the first active phase without oil,
-* water and gas saturation, Rs, Rv and temperature,
+* water and gas saturation, Rs and Rv,
 * relative permeability and capillary pressure of every active phase, read
   from the converged state, so that the cell's saturation region, scaled end
   points and hysteresis state are all included.
 
+A thermal run also records the exterior temperature, in either mode, since
+both kinds of boundary carry the enthalpy of what enters.
+
 The static part of the file records, per face, the transmissibility the
 parent had across the face, the PVT region, the equilibration region and the
-depth of the exterior cell.
+depth of the exterior cell, and in a thermal run the thermal transmissibility
+across the face, both half-cells in series.
 
 ### Other data
 
@@ -117,7 +121,7 @@ parameters](#run-time-parameters).
 
 ## The FLUX file format
 
-A FLUX file is an ECL-format keyword file, binary or formatted (`.FFLUX`),
+A FLUX file is an Eclipse-style keyword file, binary or formatted (`.FFLUX`),
 which can be read with any tool that reads restart files, for instance with
 `opm.io.ecl.EclFile` in Python, and converted between the two forms with
 `convertECL`. It has a static section, written once, followed by any number
@@ -139,6 +143,7 @@ are in SI units; times are in seconds from the start of the run.
 | `FLXPVTN` | INTE | faces | PVT region of the exterior cell. |
 | `FLXEXDP` | DOUB | faces | Depth of the centre of the exterior cell. |
 | `FLXEQLN` | INTE | faces | Equilibration region of the exterior cell, zero-based. |
+| `FLXTHTR` | DOUB | faces | Thermal transmissibility across the face, both half-cells in series. Thermal runs only. |
 | `FLXTHPR` | DOUB | n² | Threshold pressures; entry `r1*n + r2` is for flow from region r1 to r2. Optional. |
 | `FLXMINT` | DOUB | 1 | Minimum interval between boundary records the producer enforced. |
 | `FLXPSTRT` … `FLXGEFAC` | | | Parent wells, see below. Optional. |
@@ -181,7 +186,8 @@ face-major: all phases, or all values, of the first face come first.
 | `FLXMASS` | faces × phases | Component masses per second, positive into the sector. Flux mode. |
 | `FLXPRES` | faces | Exterior pressure. Pressure mode. |
 | `FLXSATW`, `FLXSATG` | faces | Exterior water and gas saturation. Pressure mode. |
-| `FLXRS`, `FLXRV`, `FLXTEMP` | faces | Exterior Rs, Rv and temperature. Pressure mode, optional. |
+| `FLXRS`, `FLXRV` | faces | Exterior Rs and Rv. Pressure mode, optional. |
+| `FLXTEMP` | faces | Exterior temperature. Thermal runs, either mode. |
 | `FLXKR`, `FLXPC` | faces × phases | Exterior relative permeability and capillary pressure, phases in the order oil, water, gas. Pressure mode, optional. |
 | `FLXRCON` | 16 | Pore-volume weighted sums outside the region. |
 
@@ -228,12 +234,15 @@ everywhere.
 
 `FlowProblem::readFluxBoundary_()` then reads the FLUX file and checks it.
 The file is `<name>.FLUX` in the deck's directory, where `<name>` is the
-USEFLUX item or the deck's own base name; if no such file exists, the
-lowest-numbered `<name>.FLUXnnnn` is used. The parent's cell indices are
-mapped onto the reduced grid, which must have the dimensions of either the
-parent grid or the region's bounding box recorded in the header. Every
-boundary face is matched to a face of the reduced grid; faces that cannot be
-matched are reported, since whatever crossed them would be lost.
+first USEFLUX item; if no such file exists, the lowest-numbered
+`<name>.FLUXnnnn` is used. FLUXTYPE in the reduced deck, `'PRESSURE'`
+unless it says `'FLUX'`, chooses which of the file's data is imposed; a
+file without that data is an error, and the header's mode is narrowed to
+it, so that the rest of the run sees a single mode. The parent's cell
+indices are mapped onto the reduced grid, which must have the dimensions of
+either the parent grid or the region's bounding box recorded in the header.
+Every boundary face is matched to a face of the reduced grid; faces that
+cannot be matched are reported, since whatever crossed them would be lost.
 
 ### Choosing the record
 
@@ -244,12 +253,24 @@ the end of the step, since the step is implicit. Where a step ends on a
 record's time, the recorded state is used as it is. Rates are averages over
 their interval and are not interpolated.
 
+Past the last record the boundary is held at that record, and the parent's
+summary vectors at their last sample. `checkFluxBoundaryCoverage_()`, called
+at the start of every report step, warns once when the step ends after the
+last record, or throws if the second item of USEFLUX is `'NO'`. It runs
+before the time stepping, whose step chopping would otherwise catch the
+error.
+
 ### Flux boundary
 
 In flux mode, the boundary condition of a face is the recorded mass rate of
 each component, divided by the face area, with the sign changed to the
 outward normal that the discretisation uses. Since the rates are component
 masses, nothing about the fluid outside the sector is needed to impose them.
+
+In a thermal run the face also carries the enthalpy of those masses, at the
+recorded exterior temperature for what enters and at the interior cell's for
+what leaves, and conducts heat through `FLXTHTR`;
+`fluxBoundaryEnergyRate_()` forms that energy rate.
 
 ### Pressure boundary
 
@@ -266,7 +287,9 @@ $$
 with these ingredients:
 
 * **Transmissibility.** The parent's transmissibility between the two
-  cells, `FLUXTRAN`.
+  cells, `FLUXTRAN`, and in a thermal run its thermal transmissibility,
+  `FLXTHTR`, since the temperature imposed is the exterior cell's at its
+  centre.
 * **Exterior state.** `fluxExteriorFluidState_()` builds the fluid state on
   the far side from the record: pressure, saturations, Rs, Rv and
   temperature, the phase pressures from the recorded capillary pressures, and
@@ -362,13 +385,11 @@ since there is no face to impose it on, it uses both cells' centre depths
 with the average density, which is exactly the parent's formula above: an
 NNC face needs no depth correction and carries no residual error from one.
 
-The differences from an ordinary face are minor:
-
-* The flow through NNC faces is not reported in the reduced run's FLOWS and
-  FLORES output, which only cover grid connections and boundary faces; it is
-  part of the cell's source term.
-* Only the black-oil components are carried. The ordinary faces also carry
-  enthalpy in thermal runs.
+The one difference from an ordinary face is that the flow through NNC faces
+is not reported in the reduced run's FLOWS and FLORES output, which only
+cover grid connections and boundary faces; it is part of the cell's source
+term. In a thermal run an NNC face carries enthalpy and conducts heat
+through `FLXTHTR`, as an ordinary face does.
 
 In flux mode, an NNC face adds the recorded component masses to the source
 term, a fixed rate like that of an ordinary face in flux mode.

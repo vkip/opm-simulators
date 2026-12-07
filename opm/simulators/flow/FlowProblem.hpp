@@ -365,6 +365,8 @@ public:
             this->model().linearizer().updateDiscretizationParameters();
         }
 
+        this->checkFluxBoundaryCoverage_();
+
         bool tuningEvent = this->beginEpisode_(enableExperiments, this->episodeIndex());
 
         // set up the wells for the next episode.
@@ -1460,6 +1462,15 @@ public:
         return trans_mult;
     }
 
+    //! \brief Index of the BCCON region applied to the given face of a cell, 0 if none.
+    int boundaryConditionIndex(const unsigned int globalSpaceIdx, const int directionId) const
+    {
+        if (!nonTrivialBoundaryConditions_) {
+            return 0;
+        }
+        return bcindex_(FaceDir::FromIntersectionIndex(directionId))[globalSpaceIdx];
+    }
+
     std::pair<BCType, RateVector> boundaryCondition(const unsigned int globalSpaceIdx, const int directionId) const
     {
         OPM_TIMEBLOCK_LOCAL(boundaryCondition, Subsystem::Assembly);
@@ -1662,8 +1673,67 @@ protected:
             }
         }
 
+        if constexpr (enableFullyImplicitThermal) {
+            // A rate boundary is copied into the residual as is, so it is
+            // scaled here the way the energy module scales its own fluxes.
+            phaseVolRate[Indices::contiEnergyEqIdx] =
+                this->fluxBoundaryEnergyRate_(globalSpaceIdx, *fluxData, *fluxStep, faceIndex)
+                * areaScale
+                * getPropValue<TypeTag, Properties::BlackOilEnergyScalingFactor>();
+        }
 
         return true;
+    }
+
+    //! \brief Energy carried across a fluxed face, positive into the sector:
+    //!   what enters at the exterior temperature, what leaves at this cell's.
+    Scalar fluxBoundaryEnergyRate_(const unsigned globalSpaceIdx,
+                                   const EclIO::FluxFile::Data& fluxData,
+                                   const EclIO::FluxFile::ReportStep& fluxStep,
+                                   const std::size_t faceIndex) const
+    {
+        const auto* intQuants =
+            this->simulator().model().cachedIntensiveQuantities(globalSpaceIdx, /*timeIdx=*/0);
+        if (intQuants == nullptr) {
+            return 0.0;
+        }
+
+        const auto& fsIn = intQuants->fluidState();
+        const Scalar tIn = getValue(fsIn.temperature(0));
+        const Scalar tEx = (faceIndex < fluxStep.temperature.size())
+            ? fluxStep.temperature[faceIndex] : tIn;
+        auto fsEx = fsIn;
+        fsEx.setTemperature(tEx);
+        const auto pvtRegionIdx = this->pvtRegionIndex(globalSpaceIdx);
+
+        Scalar energy = 0.0;
+        std::size_t slot = faceIndex * static_cast<std::size_t>(fluxData.header.numPhases);
+        const auto add = [&](const EclIO::FluxFile::Phase phase, const unsigned phaseIdx)
+        {
+            if (!fluxData.header.hasPhase(phase)) {
+                return;
+            }
+            const Scalar mass = fluxStep.massRates[slot++];
+            if (!FluidSystem::phaseIsActive(phaseIdx)) {
+                return;
+            }
+            const Scalar h = (mass > 0.0)
+                ? getValue(FluidSystem::enthalpy(fsEx, phaseIdx, pvtRegionIdx))
+                : getValue(fsIn.enthalpy(phaseIdx));
+            energy += mass * h;
+        };
+        add(EclIO::FluxFile::Phase::Oil, oilPhaseIdx);
+        add(EclIO::FluxFile::Phase::Water, waterPhaseIdx);
+        add(EclIO::FluxFile::Phase::Gas, gasPhaseIdx);
+
+        if (faceIndex < fluxData.boundaryFaces.size()) {
+            const auto alpha = fluxData.boundaryFaces[faceIndex].thermalTransmissibility;
+            if (alpha > 0.0) {
+                energy += getValue(intQuants->totalThermalConductivity()) * alpha * (tEx - tIn);
+            }
+        }
+
+        return energy;
     }
 
     int fluxBoundaryFaceSlot_(const unsigned int globalSpaceIdx, const FaceDir::DirEnum dir) const
@@ -1727,6 +1797,45 @@ protected:
         }
 
         return &this->fluxBoundary_->data();
+    }
+
+    //! \brief Warn, or stop if the second item of USEFLUX is NO, when the
+    //!        report step about to run ends after the last FLUX record.
+    //!
+    //! \details Past its last record the boundary is held at that record.
+    void checkFluxBoundaryCoverage_()
+    {
+        const auto* data = this->fluxBoundaryData_();
+        if ((data == nullptr) || data->reportSteps.empty()
+            || this->fluxBoundaryBeyondDataWarned_)
+        {
+            return;
+        }
+
+        const auto& simulator = this->simulator();
+        const double stepEnd = simulator.episodeStartTime()
+            + simulator.episodeLength() - simulator.startTime();
+        const auto& last = data->reportSteps.back();
+        const double dataEnd = last.startTime + last.stepLength;
+
+        // A second of slack absorbs rounding in the stored times.
+        if (!(stepEnd > dataEnd + 1.0)) {
+            return;
+        }
+
+        const auto& ioConfig = simulator.vanguard().eclState().getIOConfig();
+        if (!ioConfig.getUseFluxContinueBeyondData()) {
+            throw std::runtime_error(fmt::format(
+                "USEFLUX: the run reaches day {:.6g}, past the last record of the FLUX "
+                "file at day {:.6g}, and the second item of USEFLUX is NO",
+                stepEnd / 86400.0, dataEnd / 86400.0));
+        }
+
+        OpmLog::warning(fmt::format(
+            "USEFLUX: the run reaches day {:.6g}, past the last record of the FLUX "
+            "file at day {:.6g}; the boundary is held at that record from there on",
+            stepEnd / 86400.0, dataEnd / 86400.0));
+        this->fluxBoundaryBeyondDataWarned_ = true;
     }
 
     //! \brief The boundary record that applies to the current time step.
@@ -2735,9 +2844,35 @@ protected:
             throw std::runtime_error(msg.str());
         }
 
-        const auto fluxData = EclIO::FluxFile::read(selectedFluxPath.string());
-        const auto fluxModeEnabled = (static_cast<int>(fluxData.header.mode)
-                                      & static_cast<int>(EclIO::FluxFile::Mode::Flux)) != 0;
+        using FluxMode = EclIO::FluxFile::Mode;
+        const auto modeName = [](const FluxMode mode)
+        {
+            switch (mode) {
+            case FluxMode::Flux: return "FLUX";
+            case FluxMode::Pressure: return "PRESSURE";
+            case FluxMode::Both: return "BOTH";
+            }
+            return "UNKNOWN";
+        };
+
+        auto fluxData = EclIO::FluxFile::read(selectedFluxPath.string());
+
+        // The run's FLUXTYPE decides what is imposed; a file written with
+        // BOTH serves either.
+        const auto wanted = (ioConfig.getFluxType() == "FLUX")
+            ? FluxMode::Flux : FluxMode::Pressure;
+        if ((static_cast<int>(fluxData.header.mode) & static_cast<int>(wanted)) == 0) {
+            throw std::runtime_error(fmt::format(
+                "USEFLUX: FLUXTYPE {} needs {} boundary data, which '{}' does not hold; "
+                "it was written with FLUXTYPE {}",
+                modeName(wanted),
+                (wanted == FluxMode::Flux) ? "rate" : "pressure",
+                selectedFluxPath.string(),
+                modeName(fluxData.header.mode)));
+        }
+        fluxData.header.mode = wanted;
+
+        const auto fluxModeEnabled = (wanted == FluxMode::Flux);
         if (fluxModeEnabled) {
             for (std::size_t stepIdx = 0; stepIdx < fluxData.reportSteps.size(); ++stepIdx) {
                 const auto& masses = fluxData.reportSteps[stepIdx].massRates;
@@ -2834,7 +2969,7 @@ protected:
 
         this->fluxBoundaryInterpolate_ = Parameters::Get<Parameters::FluxBoundaryInterpolate>();
 
-        OpmLog::info(fmt::format("USEFLUX: {} boundary record(s) read from '{}' ({}), {}",
+        OpmLog::info(fmt::format("USEFLUX: {} boundary record(s) read from '{}' ({}), {}, imposed as {} boundaries",
                                  fluxData.reportSteps.size(),
                                  selectedFluxPath.string(),
                                  fluxData.header.boundaryPerTimestep
@@ -2842,7 +2977,8 @@ protected:
                                  : "per report step",
                                  this->fluxBoundaryInterpolate_
                                  ? "interpolated in time between records"
-                                 : "each held over the interval it covers"));
+                                 : "each held over the interval it covers",
+                                 (wanted == FluxMode::Flux) ? "rate" : "pressure"));
 
         // Start out on the record covering the initial time, so that the very
         // first assembly does not run without one.
@@ -3324,6 +3460,7 @@ protected:
     const EclIO::FluxFile::ReportStep* fluxBoundaryActiveRecord_ = nullptr;
     EclIO::FluxFile::ReportStep fluxBoundaryBlendedRecord_;
     bool fluxBoundaryInterpolate_ = true;
+    bool fluxBoundaryBeyondDataWarned_ = false;
     bool nonTrivialBoundaryConditions_ = false;
     bool first_step_ = true;
     bool enable_state_rollback_ = false;

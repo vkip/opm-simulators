@@ -32,6 +32,8 @@
 #include <opm/common/TimingMacros.hpp>
 
 #include <opm/input/eclipse/EclipseState/Aquifer/AquiferConfig.hpp>
+#include <opm/input/eclipse/Schedule/BCState.hpp>
+#include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/Well/Well.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
@@ -46,12 +48,16 @@
 #include <opm/simulators/utils/gatherDeferredLogger.hpp>
 #include <opm/simulators/utils/VectorVectorDataHandle.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <iterator>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -107,6 +113,8 @@ class TracerModel : public GenericTracerModel<GetPropType<TypeTag, Properties::G
     enum { waterPhaseIdx = FluidSystem::waterPhaseIdx };
     enum { oilPhaseIdx = FluidSystem::oilPhaseIdx };
     enum { gasPhaseIdx = FluidSystem::gasPhaseIdx };
+    enum { enableDiffusion = getPropValue<TypeTag, Properties::EnableDiffusion>() };
+    enum { enableDispersion = getPropValue<TypeTag, Properties::EnableDispersion>() };
 
 public:
     explicit TracerModel(Simulator& simulator)
@@ -116,10 +124,7 @@ public:
                    simulator.model().dofMapper(),
                    simulator.vanguard().cellCentroids())
         , simulator_(simulator)
-        , tbatch({waterPhaseIdx, oilPhaseIdx, gasPhaseIdx})
-        , wat_(tbatch[0])
-        , oil_(tbatch[1])
-        , gas_(tbatch[2])
+        , dispersionActive_(simulator.vanguard().eclState().getSimulationConfig().rock_config().dispersion())
         , element_chunks_(simulator.gridView(), Dune::Partitions::all, ThreadManager::maxThreads())
     { }
 
@@ -152,41 +157,67 @@ public:
     {
         DeferredLogger local_deferredLogger;
 
+        // Tracers of the same phase and with the same diffusion coefficients (TRDIFxxx) are
+        // solved together in a batch, with a common system matrix and separate right-hand
+        // sides. Tracers with different diffusion coefficients get separate batches.
         for (std::size_t tracerIdx = 0; tracerIdx < this->tracerPhaseIdx_.size(); ++tracerIdx) {
-            if (this->tracerPhaseIdx_[tracerIdx] == FluidSystem::waterPhaseIdx) {
+            const int phaseIdx = this->tracerPhaseIdx_[tracerIdx];
+            if (phaseIdx == FluidSystem::waterPhaseIdx) {
                 if (! FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx)){
                     throw std::runtime_error("Water tracer specified for non-water fluid system: " +
                                              this->name(tracerIdx));
                 }
-
-                wat_.addTracer(tracerIdx, this->tracerConcentration_[tracerIdx]);
             }
-            else if (this->tracerPhaseIdx_[tracerIdx] == FluidSystem::oilPhaseIdx) {
+            else if (phaseIdx == FluidSystem::oilPhaseIdx) {
                 if (! FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx)){
                     throw std::runtime_error("Oil tracer specified for non-oil fluid system: " +
                                              this->name(tracerIdx));
                 }
-
-                oil_.addTracer(tracerIdx, this->tracerConcentration_[tracerIdx]);
             }
-            else if (this->tracerPhaseIdx_[tracerIdx] == FluidSystem::gasPhaseIdx) {
+            else if (phaseIdx == FluidSystem::gasPhaseIdx) {
                 if (! FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx)){
                     throw std::runtime_error("Gas tracer specified for non-gas fluid system: " +
                                              this->name(tracerIdx));
                 }
-
-                gas_.addTracer(tracerIdx, this->tracerConcentration_[tracerIdx]);
             }
 
+            // Molecular diffusion coefficients of the free tracer and of the tracer in solution
+            // (TRDIFxxx). Tracers without solution part (e.g. water tracers) only have the free one.
+            const auto& tracerConfig = this->eclState_.tracer()[tracerIdx];
+            const Scalar freeD = tracerConfig.free_diffusion_coefficient;
+            const Scalar solutionD = hasSolutionPart_(phaseIdx) ? tracerConfig.solution_diffusion_coefficient
+                                                                : freeD;
+            if (freeD != 0.0 || solutionD != 0.0) {
+                // The diffusion of the tracers needs the diffusivity of the faces, which is only
+                // available if diffusion is compiled in and activated with DIFFUSE.
+                const std::string diffKeyword = "TRDIF" + this->name(tracerIdx);
+                if constexpr (!enableDiffusion) {
+                    throw std::runtime_error(diffKeyword + " is given for tracer " + this->name(tracerIdx) +
+                                             ", but this simulator was built without diffusion");
+                }
+                if (!this->eclState_.getSimulationConfig().isDiffusive()) {
+                    throw std::runtime_error(diffKeyword + " is given for tracer " + this->name(tracerIdx) +
+                                             ", which requires the DIFFUSE keyword");
+                }
+            }
+            auto batch = std::ranges::find_if(this->tbatch,
+                                              [phaseIdx, freeD, solutionD](const auto& tr)
+                                              {
+                                                  return tr.phaseIdx_ == phaseIdx &&
+                                                         tr.freeDiffusionCoefficient_ == freeD &&
+                                                         tr.solutionDiffusionCoefficient_ == solutionD;
+                                              });
+            if (batch == this->tbatch.end()) {
+                this->tbatch.emplace_back(phaseIdx);
+                batch = std::prev(this->tbatch.end());
+                batch->freeDiffusionCoefficient_ = freeD;
+                batch->solutionDiffusionCoefficient_ = solutionD;
+            }
+            batch->addTracer(tracerIdx, this->tracerConcentration_[tracerIdx]);
+
             // resize free and solution volume storages
-            vol1_[0][this->tracerPhaseIdx_[tracerIdx]].
-                resize(this->freeTracerConcentration_[tracerIdx].size());
-            vol1_[1][this->tracerPhaseIdx_[tracerIdx]].
-                resize(this->freeTracerConcentration_[tracerIdx].size());
-            dVol_[0][this->tracerPhaseIdx_[tracerIdx]].
-                resize(this->solTracerConcentration_[tracerIdx].size());
-            dVol_[1][this->tracerPhaseIdx_[tracerIdx]].
-                resize(this->solTracerConcentration_[tracerIdx].size());
+            vol1_[0][phaseIdx].resize(this->freeTracerConcentration_[tracerIdx].size());
+            vol1_[1][phaseIdx].resize(this->freeTracerConcentration_[tracerIdx].size());
         }
 
         // will be valid after we move out of tracerMatrix_
@@ -203,6 +234,7 @@ public:
         }
 
         this->buildAquiferTracerConnections_(local_deferredLogger);
+        this->checkBoundaryTracers_(local_deferredLogger);
 
         const auto& comm = simulator_.vanguard().grid().comm();
         auto global_logger = gatherDeferredLogger(local_deferredLogger, comm);
@@ -321,10 +353,13 @@ protected:
         if constexpr (Index == Free) {
             upIdx = extQuants.upstreamIndex(tracerPhaseIdx);
             const auto& intQuants = elemCtx.intensiveQuantities(upIdx, timeIdx);
-            const auto& fs = intQuants.fluidState();
+            const auto& inFs = intQuants.fluidState();
+
             v = decay<Scalar>(extQuants.volumeFlux(tracerPhaseIdx)) *
-                decay<Scalar>(fs.invB(tracerPhaseIdx));
+                decay<Scalar>(inFs.invB(tracerPhaseIdx));
+
         } else {
+            // vaporized oil in gas phase
             if (tracerPhaseIdx == FluidSystem::oilPhaseIdx && FluidSystem::enableVaporizedOil()) {
                 upIdx = extQuants.upstreamIndex(FluidSystem::gasPhaseIdx);
 
@@ -334,7 +369,7 @@ protected:
                     decay<Scalar>(extQuants.volumeFlux(FluidSystem::gasPhaseIdx)) *
                     decay<Scalar>(fs.Rv());
             }
-            // dissolved gas
+            // dissolved gas in oil phase
             else if (tracerPhaseIdx == FluidSystem::gasPhaseIdx && FluidSystem::enableDissolvedGas()) {
                 upIdx = extQuants.upstreamIndex(FluidSystem::oilPhaseIdx);
 
@@ -354,6 +389,142 @@ protected:
         return inIdx == upIdx
             ? std::pair{A * v * variable<TracerEvaluation>(1.0, 0), true}
             : std::pair{A * v, false};
+    }
+
+    /**
+     * @brief Phase that carries the tracer of the given type: the phase of the tracer for the free
+     *        tracer, the gas phase for the solution tracer of an oil tracer (vaporized oil) and the
+     *        oil phase for the solution tracer of a gas tracer (dissolved gas).
+     */
+    template<TracerTypeIdx Index>
+    static int carrierPhaseIdx_(const int tracerPhaseIdx)
+    {
+        if constexpr (Index == Free) {
+            return tracerPhaseIdx;
+        }
+        else {
+            return tracerPhaseIdx == FluidSystem::oilPhaseIdx ? FluidSystem::gasPhaseIdx
+                                                             : FluidSystem::oilPhaseIdx;
+        }
+    }
+
+    /**
+     * @brief Whether the tracers of the phase have a solution part (vaporized oil, dissolved gas)
+     */
+    static bool hasSolutionPart_(const int tracerPhaseIdx)
+    {
+        return (tracerPhaseIdx == FluidSystem::oilPhaseIdx && FluidSystem::enableVaporizedOil()) ||
+               (tracerPhaseIdx == FluidSystem::gasPhaseIdx && FluidSystem::enableDissolvedGas());
+    }
+
+    /**
+     * @brief Surface volume of the tracer carrier per unit pore volume of a cell: the inverse formation
+     *        volume factor of the carrier phase, times Rv or Rs for the solution tracer (the dissolved
+     *        component per surface volume of the carrier) and, optionally, the saturation of the carrier.
+     */
+    template<TracerTypeIdx Index, class FluidState>
+    static Scalar carrierSurfaceVolume_(const int tracerPhaseIdx,
+                                        const FluidState& fs,
+                                        const bool saturationWeighted)
+    {
+        const int phaseIdx = carrierPhaseIdx_<Index>(tracerPhaseIdx);
+        Scalar w = decay<Scalar>(fs.invB(phaseIdx));
+        if constexpr (Index == Solution) {
+            w *= tracerPhaseIdx == FluidSystem::oilPhaseIdx ? decay<Scalar>(fs.Rv())
+                                                            : decay<Scalar>(fs.Rs());
+        }
+        if (saturationWeighted) {
+            w *= decay<Scalar>(fs.saturation(phaseIdx));
+        }
+        return w;
+    }
+
+    /**
+     * @brief Whether the carrier of the tracer is present in a cell, i.e. there is carrier phase (and, for
+     *        the solution tracer, dissolved or vaporized component) to hold tracer. The Fickian flux across
+     *        a face is zero unless this is the case in both cells: averaging over the two cells would
+     *        otherwise couple the tracer into a cell where its concentration has no meaning.
+     */
+    template<TracerTypeIdx Index, class FluidState>
+    static bool carrierPresent_(const int tracerPhaseIdx, const FluidState& fs)
+    {
+        return carrierSurfaceVolume_<Index>(tracerPhaseIdx, fs, /*saturationWeighted=*/true) > 0.0;
+    }
+
+    /**
+     * @brief Diffusive coefficient of a face for the Fickian flux
+     *        J = -D_mol * A * diffusivity * w * (c_J - c_I). The geometric (porosity weighted)
+     *        face diffusivity multiplies the molecular diffusion coefficient D_mol of the tracer
+     *        (TRDIFxxx), and w is the face average of the saturation times the inverse formation
+     *        volume factor of the carrier phase of the tracer (see carrierSurfaceVolume_()). The
+     *        coefficient is zero unless the carrier is present in both cells (see carrierPresent_()).
+     */
+    template<TracerTypeIdx Index>
+    TracerEvaluation
+    computeDiffusivity_(const int tracerPhaseIdx,
+                        const ElementContext& elemCtx,
+                        const unsigned scvfIdx,
+                        const unsigned timeIdx) const
+    {
+        const auto& scvf = elemCtx.stencil(timeIdx).interiorFace(scvfIdx);
+
+        Scalar v = 0.0;
+        if constexpr (enableDiffusion) {
+            const auto& extQuants = elemCtx.extensiveQuantities(scvfIdx, timeIdx);
+            const auto& inFs = elemCtx.intensiveQuantities(extQuants.interiorIndex(), timeIdx).fluidState();
+            const auto& outFs = elemCtx.intensiveQuantities(extQuants.exteriorIndex(), timeIdx).fluidState();
+            if (carrierPresent_<Index>(tracerPhaseIdx, inFs) && carrierPresent_<Index>(tracerPhaseIdx, outFs)) {
+                v = decay<Scalar>(extQuants.diffusivity()) *
+                    0.5 * (carrierSurfaceVolume_<Index>(tracerPhaseIdx, inFs, /*saturationWeighted=*/true) +
+                           carrierSurfaceVolume_<Index>(tracerPhaseIdx, outFs, /*saturationWeighted=*/true));
+            }
+        }
+
+        return scvf.area() * v * variable<TracerEvaluation>(1.0, 0);
+    }
+
+    /**
+     * @brief Dispersive coefficient of a face for the Fickian flux
+     *        J = -(w * |u| * disp) * (c_J - c_I), where disp is the geometric dispersivity
+     *        (DISPERC, as in the blackoil dispersion module), |u| the average max-norm filter
+     *        velocity of the carrier phase in the two cells, and w the face average of the
+     *        inverse formation volume factor of the carrier phase (see carrierSurfaceVolume_()).
+     *        The saturation is already in the filter velocity. Zero unless DISPERC is in the deck
+     *        and the carrier is present in both cells (see carrierPresent_()).
+     */
+    template<TracerTypeIdx Index>
+    TracerEvaluation
+    computeDispersivity_(const int tracerPhaseIdx,
+                         const ElementContext& elemCtx,
+                         const unsigned scvfIdx,
+                         const unsigned timeIdx) const
+    {
+        Scalar flux = 0.0;
+        if constexpr (enableDispersion) {
+            if (this->dispersionActive_) {
+                const int phaseIdx = carrierPhaseIdx_<Index>(tracerPhaseIdx);
+                const auto& extQuants = elemCtx.extensiveQuantities(scvfIdx, timeIdx);
+                const unsigned inIdx = extQuants.interiorIndex();
+                const unsigned outIdx = extQuants.exteriorIndex();
+                const auto& inIq = elemCtx.intensiveQuantities(inIdx, timeIdx);
+                const auto& outIq = elemCtx.intensiveQuantities(outIdx, timeIdx);
+
+                if (carrierPresent_<Index>(tracerPhaseIdx, inIq.fluidState()) &&
+                    carrierPresent_<Index>(tracerPhaseIdx, outIq.fluidState())) {
+                    const Scalar normVelocityAvg = 0.5 * (inIq.normVelocityCell(phaseIdx) +
+                                                          outIq.normVelocityCell(phaseIdx));
+                    const Scalar weight =
+                        0.5 * (carrierSurfaceVolume_<Index>(tracerPhaseIdx, inIq.fluidState(), /*saturationWeighted=*/false) +
+                               carrierSurfaceVolume_<Index>(tracerPhaseIdx, outIq.fluidState(), /*saturationWeighted=*/false));
+                    const Scalar dispersivity =
+                        simulator_.problem().dispersivity(elemCtx.globalSpaceIndex(inIdx, timeIdx),
+                                                          elemCtx.globalSpaceIndex(outIdx, timeIdx));
+                    flux = weight * normVelocityAvg * dispersivity;
+                }
+            }
+        }
+
+        return flux * variable<TracerEvaluation>(1.0, 0);
     }
 
     template<TracerTypeIdx Index, class TrRe>
@@ -386,8 +557,8 @@ protected:
 
         const TracerEvaluation fVol = computeVolume_<Free>(tr.phaseIdx_, I, 0) * variable<TracerEvaluation>(1.0, 0);
         const TracerEvaluation sVol = computeVolume_<Solution>(tr.phaseIdx_, I, 0) * variable<TracerEvaluation>(1.0, 0);
-        dVol_[Solution][tr.phaseIdx_][I] += sVol.value() * scvVolume - vol1_[1][tr.phaseIdx_][I];
-        dVol_[Free][tr.phaseIdx_][I] += fVol.value() * scvVolume - vol1_[0][tr.phaseIdx_][I];
+        tr.dVol_[Solution][I] += sVol.value() * scvVolume - vol1_[1][tr.phaseIdx_][I];
+        tr.dVol_[Free][I] += fVol.value() * scvVolume - vol1_[0][tr.phaseIdx_][I];
         for (int tIdx = 0; tIdx < tr.numTracer(); ++tIdx) {
             // Free part
             const Scalar fStorageOfTimeIndex0 = fVol.value() * tr.concentration_[tIdx][I][Free];
@@ -421,24 +592,80 @@ protected:
 
         const auto& [fFlux, isUpF] = computeFlux_<Free>(tr.phaseIdx_, elemCtx, scvfIdx, 0);
         const auto& [sFlux, isUpS] = computeFlux_<Solution>(tr.phaseIdx_, elemCtx, scvfIdx, 0);
-        dVol_[Solution][tr.phaseIdx_][I] += sFlux.value() * dt;
-        dVol_[Free][tr.phaseIdx_][I] += fFlux.value() * dt;
+
+        // Fickian coefficients of the free and the solution tracer: diffusion (the geometric diffusivity
+        // scaled by the molecular diffusion coefficient of the free and the solution tracer of the
+        // batch, TRDIFxxx) plus dispersion (DISPERC). Only evaluated if diffusion or dispersion is
+        // active, as this requires extra quantities for every face.
+        const bool hasSolutionPart = hasSolutionPart_(tr.phaseIdx_);
+        const bool hasDispersion = enableDispersion && this->dispersionActive_;
+        const bool hasDiffusionFree = enableDiffusion && tr.freeDiffusionCoefficient_ != 0.0;
+        const bool hasDiffusionSolution = enableDiffusion && hasSolutionPart &&
+                                          tr.solutionDiffusionCoefficient_ != 0.0;
+        const bool hasFickianFree = hasDiffusionFree || hasDispersion;
+        const bool hasFickianSolution = hasDiffusionSolution || (hasDispersion && hasSolutionPart);
+        TracerEvaluation fickianFree = 0.0;
+        TracerEvaluation fickianSolution = 0.0;
+        if (hasDiffusionFree) {
+            fickianFree += computeDiffusivity_<Free>(tr.phaseIdx_, elemCtx, scvfIdx, 0) *
+                           tr.freeDiffusionCoefficient_;
+        }
+        if (hasDiffusionSolution) {
+            fickianSolution += computeDiffusivity_<Solution>(tr.phaseIdx_, elemCtx, scvfIdx, 0) *
+                               tr.solutionDiffusionCoefficient_;
+        }
+        if (hasDispersion) {
+            fickianFree += computeDispersivity_<Free>(tr.phaseIdx_, elemCtx, scvfIdx, 0);
+            if (hasSolutionPart) {
+                fickianSolution += computeDispersivity_<Solution>(tr.phaseIdx_, elemCtx, scvfIdx, 0);
+            }
+        }
+
+        tr.dVol_[Solution][I] += sFlux.value() * dt;
+        tr.dVol_[Free][I] += fFlux.value() * dt;
         const int fGlobalUpIdx = isUpF ? I : J;
         const int sGlobalUpIdx = isUpS ? I : J;
         for (int tIdx = 0; tIdx < tr.numTracer(); ++tIdx) {
             // Free and solution fluxes
             tr.residual_[tIdx][I][Free] += fFlux.value()*tr.concentration_[tIdx][fGlobalUpIdx][Free]; // residual + flux
             tr.residual_[tIdx][I][Solution] += sFlux.value()*tr.concentration_[tIdx][sGlobalUpIdx][Solution]; // residual + flux
+
+            // Fickian flux J = -(D + D_disp) * grad(c), implicit in the tracer concentration
+            if (hasFickianFree) {
+                const Scalar gradientFree = tr.concentration_[tIdx][J][Free] - tr.concentration_[tIdx][I][Free];
+                tr.residual_[tIdx][I][Free] -= fickianFree.value() * gradientFree;
+            }
+            if (hasFickianSolution) {
+                const Scalar gradientSolution = tr.concentration_[tIdx][J][Solution] - tr.concentration_[tIdx][I][Solution];
+                tr.residual_[tIdx][I][Solution] -= fickianSolution.value() * gradientSolution;
+            }
         }
 
-        // Derivative matrix
-        if (isUpF){
-            (*tr.mat)[J][I][Free][Free] = -fFlux.derivative(0);
+        // Derivative matrix, as in the TPFA linearizer of the main simulator: this element (cell I) writes
+        // d(residual_I)/d(c_I) into the diagonal and d(residual_J)/d(c_I) = -d(residual_I)/d(c_I) into the
+        // entry (J, I), i.e. the row of the neighbor J and the column of I. The entry (J, I) is only
+        // written from this element, which makes the assembly thread safe. The coupling of the interior
+        // cell I to a neighboring cell J that is not interior is not assembled (the rows of those
+        // cells are Dirichlet rows), so the matrix is decoupled between the ranks.
+        // The flux is carried by the concentration of the upstream cell.
+        if (isUpF) {
             (*tr.mat)[I][I][Free][Free] += fFlux.derivative(0);
+            (*tr.mat)[J][I][Free][Free] -= fFlux.derivative(0);
         }
         if (isUpS) {
-            (*tr.mat)[J][I][Solution][Solution] = -sFlux.derivative(0);
             (*tr.mat)[I][I][Solution][Solution] += sFlux.derivative(0);
+            (*tr.mat)[J][I][Solution][Solution] -= sFlux.derivative(0);
+        }
+
+        // Diffusion and dispersion: d(residual_I)/d(c_I) = +D and d(residual_J)/d(c_I) = -D,
+        // for every face irrespective of the flow direction.
+        if (hasFickianFree) {
+            (*tr.mat)[I][I][Free][Free] += fickianFree.derivative(0);
+            (*tr.mat)[J][I][Free][Free] -= fickianFree.derivative(0);
+        }
+        if (hasFickianSolution) {
+            (*tr.mat)[I][I][Solution][Solution] += fickianSolution.derivative(0);
+            (*tr.mat)[J][I][Solution][Solution] -= fickianSolution.derivative(0);
         }
     }
 
@@ -511,7 +738,7 @@ protected:
                         (*mswTracerRate)[tr.idx_[tIdx]].rate[perfSegment_(well, i)] += delta;
                     }
                 }
-                dVol_[Free][tr.phaseIdx_][I] -= rate_f * dt;
+                tr.dVol_[Free][I] -= rate_f * dt;
             }
             else if (rate_f < 0) {
                 for (int tIdx = 0; tIdx < tr.numTracer(); ++tIdx) {
@@ -524,7 +751,7 @@ protected:
                     // Production of free tracer
                     tr.residual_[tIdx][I][Free] -= rate_f * tr.concentration_[tIdx][I][Free];
                 }
-                dVol_[Free][tr.phaseIdx_][I] -= rate_f * dt;
+                tr.dVol_[Free][I] -= rate_f * dt;
 
                 // Derivative matrix for free tracer producer
                 (*tr.mat)[I][I][Free][Free] -= rate_f * variable<TracerEvaluation>(1.0, 0).derivative(0);
@@ -534,10 +761,151 @@ protected:
                     // Production of solution tracer
                     tr.residual_[tIdx][I][Solution] -= rate_s * tr.concentration_[tIdx][I][Solution];
                 }
-                dVol_[Solution][tr.phaseIdx_][I] -= rate_s * dt;
+                tr.dVol_[Solution][I] -= rate_s * dt;
 
                 // Derivative matrix for solution tracer producer
                 (*tr.mat)[I][I][Solution][Solution] -= rate_s * variable<TracerEvaluation>(1.0, 0).derivative(0);
+            }
+        }
+    }
+
+    /*!
+     * \brief Boundary conditions for the tracer equations.
+     *
+     * The flow of the tracer phase across a boundary face of type RATE, FREE or
+     * DIRICHLET (BCCON + BCPROP) is the one given by the flow equations, i.e. the
+     * boundary flux of the local residual evaluated at the current state. The
+     * concentration of the fluid entering through the face is taken from BCTRACER,
+     * and fluid leaving the cell carries the tracer concentration of the cell. As
+     * for BCPROP, a positive rate is a flow out of the domain and a negative rate
+     * is a flow into the domain. Other boundary types carry no mass flow.
+     *
+     * For oil and gas tracers, outflow is split in a free and a solution part, as for
+     * producer wells.
+     */
+    template<class TrRe>
+    void assembleTracerEquationBoundary(TrRe& tr,
+                                        const ElementContext& elemCtx,
+                                        const unsigned I,
+                                        const Scalar dt)
+    {
+        if (tr.numTracer() == 0) {
+            return;
+        }
+
+        const auto& problem = simulator_.problem();
+        if (!problem.nonTrivialBoundaryConditions()) {
+            return;
+        }
+
+        if (!elemCtx.onBoundary()) {
+            return;
+        }
+
+        // The boundary flux of the flow equations, per unit area, is obtained from the
+        // problem for each boundary face, as done when assembling the flow equations.
+        using BoundaryContext = GetPropType<TypeTag, Properties::BoundaryContext>;
+        using BoundaryRateVector = GetPropType<TypeTag, Properties::BoundaryRateVector>;
+        BoundaryContext boundaryCtx(elemCtx);
+        if (boundaryCtx.intersection(0).neighbor()) {
+            // move the iterator to the first boundary
+            boundaryCtx.increment();
+        }
+
+        const auto& stencil = elemCtx.stencil(/*timeIdx=*/0);
+        const auto& bcstate = simulator_.vanguard().schedule()[problem.episodeIndex()].bcstate;
+        const unsigned numBoundaryFaces = boundaryCtx.numBoundaryFaces(/*timeIdx=*/0);
+        for (unsigned bfIdx = 0; bfIdx < numBoundaryFaces; ++bfIdx, boundaryCtx.increment()) {
+            const auto& bf = stencil.boundaryFace(bfIdx);
+            const int dirId = bf.dirId();
+            if (dirId < 0) { // not for NNCs
+                continue;
+            }
+
+            const int bcIndex = problem.boundaryConditionIndex(I, dirId);
+            if (bcIndex == 0) {
+                continue;
+            }
+
+            const BCType type = problem.boundaryCondition(I, dirId).first;
+            if (type != BCType::RATE && type != BCType::FREE && type != BCType::DIRICHLET) {
+                continue;
+            }
+
+            BoundaryRateVector bdyFlux;
+            problem.boundary(bdyFlux, boundaryCtx, bfIdx, /*timeIdx=*/0);
+            const unsigned pvtRegionIdx = problem.pvtRegionIndex(I);
+            const Scalar boundaryArea = bf.area() * decay<Scalar>(elemCtx.intensiveQuantities(0, 0).extrusionFactor());
+
+            // Surface volume rate out of the cell of the main component of a phase (water in the
+            // water phase etc.), converted with the reference density of that phase if the flux
+            // is a mass flux. The rate of the tracer phase is zero if the BCPROP component is
+            // not the phase of the tracer.
+            const auto phaseFlux = [&](const int phaseIdx)
+            {
+                const int compIdx = phaseIdx == FluidSystem::waterPhaseIdx ? FluidSystem::waterCompIdx
+                                  : phaseIdx == FluidSystem::oilPhaseIdx   ? FluidSystem::oilCompIdx
+                                                                           : FluidSystem::gasCompIdx;
+                Scalar flux = decay<Scalar>(bdyFlux[FluidSystem::canonicalToActiveCompIdx(compIdx)]) * boundaryArea;
+                if constexpr (!getPropValue<TypeTag, Properties::BlackoilConserveSurfaceVolume>()) {
+                    flux /= FluidSystem::referenceDensity(phaseIdx, pvtRegionIdx);
+                }
+                return flux;
+            };
+            const Scalar rateOut = phaseFlux(tr.phaseIdx_);
+            if (rateOut == Scalar{0}) {
+                continue;
+            }
+
+            // Outflow is split in a free part and a solution part (vaporized oil in the gas
+            // phase for oil tracers, dissolved gas in the oil phase for gas tracers), as for
+            // producer wells. The component fluxes are F_o + Rv F_g (oil) and F_g + Rs F_o
+            // (gas) in terms of the free phase fluxes F_o and F_g. Inflow is free only.
+            Scalar rateFree = rateOut;
+            Scalar rateSol = 0.0;
+            const bool oilSolution = tr.phaseIdx_ == FluidSystem::oilPhaseIdx && FluidSystem::enableVaporizedOil();
+            const bool gasSolution = tr.phaseIdx_ == FluidSystem::gasPhaseIdx && FluidSystem::enableDissolvedGas();
+            if (rateOut > 0 && (oilSolution || gasSolution)) {
+                // Bind the intensive quantities, as the model may return them by value.
+                const auto& intQuants = simulator_.model().intensiveQuantities(I, /*timeIdx=*/0);
+                const auto& fs = intQuants.fluidState();
+                const Scalar Rs = FluidSystem::enableDissolvedGas() ? decay<Scalar>(fs.Rs()) : Scalar{0};
+                const Scalar Rv = FluidSystem::enableVaporizedOil() ? decay<Scalar>(fs.Rv()) : Scalar{0};
+                const Scalar Qo = phaseFlux(FluidSystem::oilPhaseIdx);
+                const Scalar Qg = phaseFlux(FluidSystem::gasPhaseIdx);
+                const Scalar det = 1.0 - Rs * Rv;
+                const Scalar Fo = (Qo - Rv * Qg) / det;
+                const Scalar Fg = (Qg - Rs * Qo) / det;
+                if (oilSolution) {
+                    rateFree = Fo;
+                    rateSol = Rv * Fg;
+                }
+                else {
+                    rateFree = Fg;
+                    rateSol = Rs * Fo;
+                }
+            }
+
+            for (int tIdx = 0; tIdx < tr.numTracer(); ++tIdx) {
+                if (rateOut < 0) {
+                    // Inflow: concentration from BCTRACER, no tracer if not specified
+                    const auto bcConc = bcstate.tracerConcentration(bcIndex,
+                                                                    this->name(tr.idx_[tIdx]));
+                    tr.residual_[tIdx][I][Free] += rateOut * bcConc.value_or(0.0);
+                }
+                else {
+                    // Outflow: tracer leaves with the concentrations of the cell
+                    tr.residual_[tIdx][I][Free] += rateFree * tr.concentration_[tIdx][I][Free];
+                    tr.residual_[tIdx][I][Solution] += rateSol * tr.concentration_[tIdx][I][Solution];
+                }
+            }
+            tr.dVol_[Free][I] += rateFree * dt;
+            tr.dVol_[Solution][I] += rateSol * dt;
+
+            if (rateOut > 0) {
+                // Derivative matrix for outflow
+                (*tr.mat)[I][I][Free][Free] += rateFree * variable<TracerEvaluation>(1.0, 0).derivative(0);
+                (*tr.mat)[I][I][Solution][Solution] += rateSol * variable<TracerEvaluation>(1.0, 0).derivative(0);
             }
         }
     }
@@ -559,8 +927,8 @@ protected:
             return;
         }
 
-        const Scalar& dsVol = dVol_[Solution][tr.phaseIdx_][I];
-        const Scalar& dfVol = dVol_[Free][tr.phaseIdx_][I];
+        const Scalar& dsVol = tr.dVol_[Solution][I];
+        const Scalar& dfVol = tr.dVol_[Free][I];
 
         // Source term determined by sign of dsVol: if dsVol > 0 then ms -> mf, else mf -> ms
         for (int tIdx = 0; tIdx < tr.numTracer(); ++tIdx) {
@@ -703,6 +1071,11 @@ protected:
                         }
                     }
 
+                    // Boundary conditions (BCCON + BCPROP + BCTRACER)
+                    for (auto& tr : tbatch) {
+                        this->assembleTracerEquationBoundary(tr, elemCtx, I, dt);
+                    }
+
                      // Source terms (mass transfer between free and solution tracer)
                     for (auto& tr : tbatch) {
                         if (tr.numTracer() == 0) {
@@ -736,7 +1109,7 @@ protected:
     {
         const Scalar vol1 = computeVolume_<Index>(tr.phaseIdx_, globalDofIdx, 0);
         vol1_[Index][tr.phaseIdx_][globalDofIdx] = vol1 * scvVolume;
-        dVol_[Index][tr.phaseIdx_][globalDofIdx] = 0.0;
+        tr.dVol_[Index][globalDofIdx] = 0.0;
         for (int tIdx = 0; tIdx < tr.numTracer(); ++tIdx) {
             tr.storageOfTimeIndex1_[tIdx][globalDofIdx][Index] =
                 vol1 * tr.concentrationInitial_[tIdx][globalDofIdx][Index];
@@ -850,6 +1223,74 @@ protected:
         }
     }
 
+    /*!
+     * \brief Cross-reference the boundary conditions of the schedule with the tracers.
+     *
+     * This can not be done when parsing the schedule since the tracers are not known
+     * there. A BCTRACER entry for an undeclared tracer is an error. The phase of a
+     * BCTRACER entry is the BCPROP component of the face, so a warning is given if that
+     * differs from the phase of the tracer (the tracer will then not enter).
+     *
+     * Tracers are transported across boundaries of type RATE, FREE and DIRICHLET. A
+     * warning is given for BCTRACER entries on faces that are never of one of these
+     * types (they are ignored).
+     */
+    void checkBoundaryTracers_(DeferredLogger& deferredLogger) const
+    {
+        std::unordered_map<std::string, int> tracer_name_to_idx;
+        for (int tracerIdx = 0; tracerIdx < this->numTracers(); ++tracerIdx) {
+            tracer_name_to_idx.emplace(this->name(tracerIdx), tracerIdx);
+        }
+
+        const bool logging = simulator_.vanguard().grid().comm().rank() == 0;
+        const auto& schedule = simulator_.vanguard().schedule();
+        std::set<std::pair<int, std::string>> warned;
+        std::set<int> flowIndices; // RATE, FREE or DIRICHLET
+        std::set<int> tracerIndices;
+        for (std::size_t step = 0; step < schedule.size(); ++step) {
+            for (const auto& face : schedule[step].bcstate) {
+                if (face.bctype == BCType::RATE || face.bctype == BCType::FREE ||
+                    face.bctype == BCType::DIRICHLET) {
+                    flowIndices.insert(face.index);
+                }
+
+                for (const auto& tracerbc : face.tracerbcvalues) {
+                    tracerIndices.insert(face.index);
+                    const auto pos = tracer_name_to_idx.find(tracerbc.tracer);
+                    if (pos == tracer_name_to_idx.end()) {
+                        throw std::runtime_error(fmt::format("BCTRACER: tracer {} (INDEX {}) is not declared in TRACER",
+                                                             tracerbc.tracer, face.index));
+                    }
+
+                    const int phaseIdx = this->tracerPhaseIdx_[pos->second];
+                    const bool samePhase =
+                        (face.component == BCComponent::WATER && phaseIdx == FluidSystem::waterPhaseIdx) ||
+                        (face.component == BCComponent::OIL && phaseIdx == FluidSystem::oilPhaseIdx) ||
+                        (face.component == BCComponent::GAS && phaseIdx == FluidSystem::gasPhaseIdx);
+                    // Faces without a BCPROP component (yet), or with a non-phase component, are not checked
+                    const bool isPhaseComponent = face.component == BCComponent::WATER ||
+                                                  face.component == BCComponent::OIL ||
+                                                  face.component == BCComponent::GAS;
+                    if (isPhaseComponent && !samePhase &&
+                        warned.emplace(face.index, tracerbc.tracer).second && logging)
+                    {
+                        deferredLogger.warning(fmt::format("BCTRACER: the BCPROP component of INDEX {} is not the phase "
+                                                           "of tracer {}, so the tracer will not enter through this "
+                                                           "boundary", face.index, tracerbc.tracer));
+                    }
+                }
+            }
+        }
+
+        for (const int index : tracerIndices) {
+            if (!flowIndices.contains(index) && logging) {
+                deferredLogger.warning(fmt::format("BCTRACER: INDEX {} has no BCPROP of type RATE, FREE or DIRICHLET. "
+                                                   "BCTRACER is only used for boundaries with a flow and is ignored.",
+                                                   index));
+            }
+        }
+    }
+
     void buildAquiferTracerConnections_(DeferredLogger& deferredLogger)
     {
         aquifer_tracer_cells_.clear();
@@ -943,11 +1384,11 @@ protected:
                 if (rate_f > 0) {
                     const Scalar delta = rate_f * spec.concentration;
                     tr.residual_[localTIdx][I][Free] -= delta;
-                    dVol_[Free][tr.phaseIdx_][I] -= rate_f * dt;
+                    tr.dVol_[Free][I] -= rate_f * dt;
                 }
                 else if (rate_f < 0) {
                     tr.residual_[localTIdx][I][Free] -= rate_f * tr.concentration_[localTIdx][I][Free];
-                    dVol_[Free][tr.phaseIdx_][I] -= rate_f * dt;
+                    tr.dVol_[Free][I] -= rate_f * dt;
                     (*tr.mat)[I][I][Free][Free] -= rate_f * variable<TracerEvaluation>(1.0, 0).derivative(0);
                 }
             }
@@ -1061,7 +1502,7 @@ protected:
                     constexpr Scalar bucketPrDay = 10.0 / (1000. * 3600. * 24.); // ... keeps (some) trouble away
                     const Scalar factor = (rateWellTotal < -bucketPrDay) ? rateWellTotal / rateWellNeg : 0.0;
                     for (int tIdx = 0; tIdx < tr.numTracer(); ++tIdx) {
-                        tracerRate[tIdx].rate *= factor;
+                        tracerRate[tr.idx_[tIdx]].rate *= factor;
                     }
                 }
             }
@@ -1070,6 +1511,9 @@ protected:
     }
 
     Simulator& simulator_;
+
+    // True if DISPERC is given in the deck
+    bool dispersionActive_;
 
     // This struct collects tracers of the same type (i.e, transported in same phase).
     // The idea being that, under the assumption of linearity, tracers of same type can
@@ -1089,6 +1533,12 @@ protected:
         std::vector<TV> storageOfTimeIndex1_;
         std::vector<TV> residual_;
         std::unique_ptr<TracerMatrix> mat;
+        // Molecular diffusion coefficients [m2/s] of the free tracer and of the tracer in solution
+        // (TRDIFxxx), common to all tracers in the batch
+        Scalar freeDiffusionCoefficient_ = 0.0;
+        Scalar solutionDiffusionCoefficient_ = 0.0;
+        // Change of the free and solution volume of the phase of the batch in the current time step
+        std::array<std::vector<Scalar>, 2> dVol_;
 
         bool operator==(const TracerBatch& rhs) const
         {
@@ -1128,15 +1578,14 @@ protected:
             concentration_.emplace_back(concentration);
             residual_.emplace_back(numGridDof);
             storageOfTimeIndex1_.emplace_back(numGridDof);
+            for (auto& dVol : dVol_) {
+                dVol.resize(numGridDof);
+            }
         }
     };
 
-    std::array<TracerBatch<TracerVector>,numPhases> tbatch;
-    TracerBatch<TracerVector>& wat_;
-    TracerBatch<TracerVector>& oil_;
-    TracerBatch<TracerVector>& gas_;
+    std::vector<TracerBatch<TracerVector>> tbatch;
     std::array<std::array<std::vector<Scalar>,numPhases>,2> vol1_;
-    std::array<std::array<std::vector<Scalar>,numPhases>,2> dVol_;
     ElementChunks<GridView, Dune::Partitions::All> element_chunks_;
 
     struct AquiferTracerCellSpec {

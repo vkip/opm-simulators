@@ -743,7 +743,7 @@ namespace Opm
         }
 
         // if the injecting well has WINJMULT setup, we update the mobility accordingly
-        if (this->isInjector() && this->well_ecl_.getInjMultMode() != Well::InjMultMode::NONE &&
+        if (this->well_ecl_.hasActiveInjMult() &&
             this->perforationData()[perf].ecl_index != AUX_PERFORATION_ECL_INDEX) {
             const Scalar bhp = this->primary_variables_.value(Bhp);
             const Scalar perf_press = bhp +  this->connections_.pressure_diff(perf);
@@ -2778,7 +2778,7 @@ namespace Opm
                 typedef typename std::decay<decltype(fs)>::type::ValueType FsValueType;
                 typename FluidSystem::template ParameterCache<FsValueType> paramCache;
                 const unsigned pvtRegionIdx = intQuants.pvtRegionIndex();
-                paramCache.setRegionIndex(pvtRegionIdx);
+                paramCache.setPvtRegionIndex(pvtRegionIdx);
                 paramCache.updatePhase(fs, phaseIdx);
 
                 const auto& rho = FluidSystem::density(fs, paramCache, phaseIdx);

@@ -1,4 +1,4 @@
--- Both-mode consumer deck for USEFLUX smoke test.
+-- Consumer of a FLUX file written with FLUXTYPE BOTH; FLUXTYPE defaults to PRESSURE.
 
 RUNSPEC
 
@@ -38,11 +38,8 @@ FLUXNUM
 FLUXREG
   1 /
 
-FLUXTYPE
-  BOTH /
-
 USEFLUX
-  1* /
+  FLUX_USE_BOTH_SMOKE /
 
 PROPS
 

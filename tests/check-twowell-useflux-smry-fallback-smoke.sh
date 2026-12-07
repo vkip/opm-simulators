@@ -42,7 +42,7 @@ mv "${producer_base}.FLUX.stripped" "${producer_base}.FLUX"
 # fallback summary file resolve to the parent run rather than to the sector's
 # own output.
 cp "$consumer_deck" "${case_name}.DATA"
-perl -0pi -e "s/USEFLUX\s*\n\s*1\*\s*\//USEFLUX\n  '${producer_base}' \//" "${case_name}.DATA"
+perl -0pi -e "s/USEFLUX\s*\n\s*'?[A-Za-z0-9_.-]+'?\s*\//USEFLUX\n  '${producer_base}' \//" "${case_name}.DATA"
 
 if ! grep -q "'${producer_base}'" "${case_name}.DATA"; then
     echo "Failed to retarget USEFLUX in ${case_name}.DATA at ${producer_base}" >&2

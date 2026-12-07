@@ -138,6 +138,7 @@ FlowGenericVanguard::FlowGenericVanguard(SimulationModelParams&& params)
     ownersFirst_ = Parameters::Get<Parameters::OwnerCellsFirst>();
     edgeConformal_ = Parameters::Get<Parameters::EdgeConformal>();
     edgeConformalMergeTolerance_ = Parameters::Get<Parameters::EdgeConformalMergeTolerance>();
+    minpvMergeCells_ = Parameters::Get<Parameters::MinpvMergeCells>();
     lgrBackend_ = Parameters::Get<Parameters::LgrBackend>();
     if (lgrBackend_ != "trilinear" && lgrBackend_ != "conforming") {
         throw std::invalid_argument(fmt::format("Unknown value for --lgr-backend: '{}'. "
@@ -231,7 +232,7 @@ void FlowGenericVanguard::defineSimulationModel(SimulationModelParams&& params)
     summaryState_ = std::move(params.summaryState_);
 }
 
-void FlowGenericVanguard::readDeck(const std::string& filename,
+void FlowGenericVanguard::readDeck(const std::string& filename, const std::string& ignoredKeywords,
                                    const std::string& parsingStrictness)
 {
     Dune::Timer setupTimer;
@@ -245,7 +246,8 @@ void FlowGenericVanguard::readDeck(const std::string& filename,
                   modelParams_.actionState_,
                   modelParams_.wtestState_,
                   modelParams_.eclSummaryConfig_,
-                  nullptr, parsingStrictness, "normal", "100", false, false, false, {}, /*slaveMode=*/false);
+                  nullptr, parsingStrictness, "normal", "100", ignoredKeywords, false, false, false, {},
+                  /*slaveMode=*/false);
     modelParams_.setupTime_ = setupTimer.stop();
 }
 
@@ -364,7 +366,7 @@ void FlowGenericVanguard::init()
     // set eclState if not already set as in opm flow
     // it means that setParams is called
     if(!eclState_){
-        this->readDeck(fileName_);
+        this->readDeck(fileName_, ignoredKeywords_);
         this->defineSimulationModel(std::move(this->modelParams_));
     }
 
@@ -514,6 +516,9 @@ void FlowGenericVanguard::registerParameters_()
          "are merged into their neighbours like pinched cells, and corner points "
          "closer than this along a pillar become one node. The PINCH threshold "
          "is used when it is larger.");
+    Parameters::Register<Parameters::MinpvMergeCells>
+        ("Merge the cells that MINPV removes into the cell below, instead of collapsing them and connecting the cells "
+         "above and below (only for PolyhedralGrid).");
     Parameters::Register<Parameters::FluxReplayActions>
         ("In a USEFLUX (sector) run, trigger each ACTIONX whose condition reads "
          "quantities the sector cannot compute itself (field, group and region "
@@ -527,8 +532,8 @@ void FlowGenericVanguard::registerParameters_()
          "conditions. The FPR summary vector is still the parent's.");
     Parameters::Register<Parameters::LgrBackend>
         ("How LGRs are refined: 'conforming' (default), the corner-point "
-         "builder that also handles graded boxes, block MINPV, faults and "
-         "LGRPILLR, or 'trilinear'.");
+         "builder that also handles graded boxes, block MINPV and faults, "
+         "or 'trilinear'.");
     Parameters::Register<Parameters::RefineBeforeRedistribute>
         ("With --lgr-backend=conforming: refine the grid before load "
          "balancing and distribute the refined cells, balanced by refined "

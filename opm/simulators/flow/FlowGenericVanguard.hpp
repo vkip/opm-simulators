@@ -91,6 +91,7 @@ struct AddCornersByVertex { static constexpr bool value = false; };
 struct NumOverlap { static constexpr int value = 1; };
 struct EdgeConformal { static constexpr bool value = false; };
 struct EdgeConformalMergeTolerance { static constexpr double value = 0.0; };
+struct MinpvMergeCells { static constexpr bool value = false; };
 
 /// Refine a CpGrid's LGRs with upstream's trilinear code or the corner-point conforming builder.
 struct LgrBackend { static constexpr auto value = "conforming"; };
@@ -173,9 +174,10 @@ public:
     /*!
      * \brief Read a deck.
      * \param filename file to read
+     * \param ignoredKeywords ':'-separated unknown keywords to ignore
      * \param parsingStrictness "low", "normal" or "high", as --parsing-strictness
      */
-    static void readDeck(const std::string& filename,
+    static void readDeck(const std::string& filename, const std::string& ignoredKeywords,
                          const std::string& parsingStrictness = "normal");
 
     /*!
@@ -280,6 +282,10 @@ public:
 
     double edgeConformalMergeTolerance() const
     { return edgeConformalMergeTolerance_; }
+    /// Whether the cells that MINPV removes are merged into the cell below (the grid is PolyhedralGrid), and not collapsed with
+    /// the cells above and below connected across them.
+    bool minpvMergeCells() const
+    { return minpvMergeCells_; }
 
     bool refineBeforeRedistribute() const
     { return refineBeforeRedistribute_; }
@@ -423,6 +429,7 @@ protected:
     bool ownersFirst_;
     bool edgeConformal_;
     double edgeConformalMergeTolerance_;
+    bool minpvMergeCells_;
     bool refineBeforeRedistribute_;
     std::string lgrBackend_;
 

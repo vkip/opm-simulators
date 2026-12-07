@@ -32,9 +32,13 @@
 
 
 #include <opm/models/ptflash/flashparameters.hh>
+#include <opm/simulators/flow/ExplicitInitialSaturations.hpp>
 #include <opm/simulators/flow/FlowProblem.hpp>
 #include <opm/simulators/flow/OutputCompositionalModule.hpp>
+#include <opm/simulators/flow/equil/EquilCompReport.hpp>
 #include <opm/simulators/flow/equil/InitStateEquilComp.hpp>
+#include <opm/simulators/linalg/FlowLinearSolverParameters.hpp>
+#include <opm/simulators/utils/DeferredLogger.hpp>
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 
 #include <opm/grid/LookUpData.hh>
@@ -47,9 +51,22 @@
 #include <opm/common/OpmLog/OpmLog.hpp>
 
 #include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
+#include <opm/input/eclipse/Schedule/RPTConfig.hpp>
+
+#include <dune/grid/common/rangegenerators.hh>
+
+#include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <functional>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace Opm::Parameters {
@@ -118,6 +135,15 @@ public:
 
         // tighter tolerance is needed for compositional modeling here
         Parameters::SetDefault<Parameters::NewtonTolerance<Scalar>>(1e-7);
+        // the CPR solves of compositional systems converge far more reliably
+        // when the fine smoother also runs before the pressure correction.
+        // Only ISTLSolver and its runtime proxy register the parameter;
+        // flowexp_comp uses another linear solver.
+        using Backend = GetPropType<TypeTag, Properties::LinearSolverBackend>;
+        if constexpr (std::is_same_v<Backend, ISTLSolver<TypeTag>>
+                      || std::is_same_v<Backend, ISTLSolverRuntimeOptionProxy<TypeTag>>) {
+            Parameters::SetDefault<Parameters::CprPreSmooth>(1);
+        }
 
         Parameters::Register<Parameters::NormalizeExplicitSwat>(
             "Treat the explicit initial saturations of compositional runs as "
@@ -126,6 +152,7 @@ public:
             "the vapour or liquid equation-of-state root, and water and the "
             "flashed phases are then rescaled to fill the pore volume. When "
             "disabled (the default), the input SWAT is retained.");
+        GetPropType<TypeTag, Properties::WellModel>::registerParameters();
     }
 
     Opm::CompositionalConfig::EOSType getEosType() const
@@ -225,6 +252,8 @@ public:
 
         // Defaulted threshold pressures are taken from the initial solution.
         this->thresholdPressures_.finishInit();
+
+        reportTwoPhaseEquilCells_();
     }
 
     /*!
@@ -466,7 +495,13 @@ protected:
             connateWater,
             maxWater);
 
+        const auto& rptsol = vanguard.schedule().initialReportConfiguration();
+        if (rptsol.has_value() && rptsol->contains("SOLVD") && (rptsol->at("SOLVD") > 0)) {
+            reportCompositionVersusDepth_(initialState, eqlnum);
+        }
+
         initialFluidStates_ = std::move(initialState.fluidStates());
+        twoPhaseCheckRegions_ = std::move(initialState.twoPhaseCheckRegions());
         // The current flash has one pressure for all phases. Adapt the
         // independent equilibrium columns here, using the water column below
         // the contact. Once phase-pressure differences are supported by the
@@ -520,64 +555,97 @@ protected:
                                      "initializtion when using XMF or YMF");
         }
 
-        const bool has_temp = fp.has_double("TEMPI");
-
-        // const bool has_gas = fp.has_double("SGAS");
-        assert(fp.has_double("SGAS"));
-
         std::size_t numDof = this->model().numGridDof();
 
         initialFluidStates_.resize(numDof);
 
-        std::vector<double> waterSaturationData;
-        std::vector<double> gasSaturationData;
-        std::vector<double> soilData;
-        std::vector<double> pressureData;
-        std::vector<double> tempiData;
-
         const bool water_active = FluidSystem::phaseIsActive(waterPhaseIdx);
         const bool gas_active = FluidSystem::phaseIsActive(gasPhaseIdx);
         const bool oil_active = FluidSystem::phaseIsActive(oilPhaseIdx);
-
-        if (water_active && Indices::numPhases > 2)
-            waterSaturationData = fp.get_double("SWAT");
-        else
-            waterSaturationData.resize(numDof);
-
-        pressureData = fp.get_double("PRESSURE");
-
-        if (has_temp) {
-            tempiData = fp.get_double("TEMPI");
-        } else {
-            ; // TODO: throw?
+        const std::array activePhases {water_active, oil_active, gas_active};
+        constexpr std::array saturationKeywords {"SWAT", "SOIL", "SGAS"};
+        std::array<const std::vector<double>*, 3> saturationData {};
+        bool allActiveSaturationsSupplied = true;
+        for (std::size_t phase = 0; phase < activePhases.size(); ++phase) {
+            if (!activePhases[phase]) {
+                continue;
+            }
+            if (fp.has_double(saturationKeywords[phase])) {
+                saturationData[phase] = &fp.get_double(saturationKeywords[phase]);
+            } else {
+                allActiveSaturationsSupplied = false;
+            }
         }
 
-        if (gas_active) // && FluidSystem::phaseIsActive(oilPhaseIdx))
-            gasSaturationData = fp.get_double("SGAS");
-        else
-            gasSaturationData.resize(numDof);
+        const auto& pressureData = fp.get_double("PRESSURE");
 
+        // Without TEMPI in the deck, this is the temperature from RTEMPVD or RTEMP.
+        const auto& tempiData = fp.get_double("TEMPI");
+
+        const auto cellName = [&vanguard](const std::size_t dofIdx) {
+            std::array<int, 3> ijk;
+            vanguard.cartesianCoordinate(dofIdx, ijk);
+            return fmt::format("cell ({}, {}, {})", ijk[0] + 1, ijk[1] + 1, ijk[2] + 1);
+        };
+
+        // Invalid input on one rank must not leave the others entering the
+        // collective operations in normalizeExplicitSwat_().
+        const auto& comm = vanguard.grid().comm();
+        DeferredLogger deferredLogger;
+        std::vector<bool> ownedCells;
+        if (allActiveSaturationsSupplied) {
+            ownedCells.resize(numDof, false);
+            for (const auto& element : elements(vanguard.gridView(), Dune::Partitions::interior)) {
+                ownedCells[this->elementMapper().index(element)] = true;
+            }
+        }
+        std::uint64_t normalizedCellCount = 0;
+        double maxNormalizationDeviation = 0.0;
+        OPM_BEGIN_PARALLEL_TRY_CATCH();
         for (std::size_t dofIdx = 0; dofIdx < numDof; ++dofIdx) {
             auto& dofFluidState = initialFluidStates_[dofIdx];
             // dofFluidState.setPvtRegionIndex(pvtRegionIndex(dofIdx));
 
-            Scalar temperatureLoc = tempiData[dofIdx];
-            assert(std::isfinite(temperatureLoc) && temperatureLoc > 0);
+            std::array<std::optional<double>, 3> supplied;
+            for (std::size_t phase = 0; phase < saturationData.size(); ++phase) {
+                if (saturationData[phase]) {
+                    supplied[phase] = (*saturationData[phase])[dofIdx];
+                }
+            }
+            ExplicitInitialSaturations completed;
+            try {
+                completed = completeExplicitSaturations(supplied, activePhases);
+            } catch (const std::invalid_argument& error) {
+                throw std::invalid_argument("Invalid explicit saturations in "
+                                            + cellName(dofIdx) + ": " + error.what());
+            }
+            const auto& saturations = completed.saturations;
+            if (allActiveSaturationsSupplied && ownedCells[dofIdx]
+                && completed.normalizationDeviation > 0.0) {
+                ++normalizedCellCount;
+                maxNormalizationDeviation
+                    = std::max(maxNormalizationDeviation, completed.normalizationDeviation);
+            }
+
+            const Scalar temperatureLoc = tempiData[dofIdx];
+            if (!std::isfinite(temperatureLoc) || temperatureLoc <= 0) {
+                throw std::invalid_argument(fmt::format("Invalid temperature in {}: "
+                                                       "expected a finite, positive value, got {} K",
+                                                       cellName(dofIdx), temperatureLoc));
+            }
             dofFluidState.setTemperature(temperatureLoc);
 
             if (gas_active) {
                 dofFluidState.setSaturation(FluidSystem::gasPhaseIdx,
-                                            gasSaturationData[dofIdx]);
+                                            saturations[2]);
             }
             if (oil_active) {
                 dofFluidState.setSaturation(FluidSystem::oilPhaseIdx,
-                                            1.0
-                                            - waterSaturationData[dofIdx]
-                                            - gasSaturationData[dofIdx]);
+                                            saturations[1]);
             }
             if (water_active) {
                 dofFluidState.setSaturation(FluidSystem::waterPhaseIdx,
-                                            waterSaturationData[dofIdx]);
+                                            saturations[0]);
             }
 
             //////
@@ -631,6 +699,20 @@ protected:
                     }
                 }
             }
+        }
+        OPM_END_PARALLEL_TRY_CATCH_LOG(deferredLogger,
+                                     "FlowProblemComp: invalid explicit initial state: ",
+                                     comm.rank() == 0, comm);
+
+        const auto globalNormalizedCellCount = comm.sum(normalizedCellCount);
+        const auto globalMaxDeviation = comm.max(maxNormalizationDeviation);
+        if (globalNormalizedCellCount > 0 && comm.rank() == 0) {
+            OpmLog::warning(
+                "EXPLICIT_SATURATION_NORMALIZATION",
+                fmt::format("Normalized explicit saturations in {} cells; "
+                            "largest absolute deviation of their input sum from 1: {:.6g}",
+                            globalNormalizedCellCount,
+                            globalMaxDeviation));
         }
 
         if (water_active && Parameters::Get<Parameters::NormalizeExplicitSwat>()) {
@@ -751,6 +833,150 @@ protected:
 
 private:
 
+    /// Warn about the type-1 EQUIL cells that the initial flash split into gas
+    /// and liquid.
+    void reportTwoPhaseEquilCells_()
+    {
+        if (!twoPhaseCheckRegions_.has_value()) {
+            return;
+        }
+
+        const auto liquidFraction = [this](const std::size_t cell) {
+            const auto& intQuants
+                = this->model().intensiveQuantities(static_cast<unsigned>(cell), /*timeIdx=*/0);
+            return getValue(intQuants.fluidState().L());
+        };
+        const auto& vanguard = this->simulator().vanguard();
+        EQUIL::Comp::reportTwoPhaseCells(*twoPhaseCheckRegions_,
+                                         vanguard.cellCenterDepths(),
+                                         liquidFraction,
+                                         vanguard.eclState().getInitConfig().getEquil().size(),
+                                         vanguard.gridView().comm());
+        twoPhaseCheckRegions_.reset();
+    }
+
+    /// Print the composition versus depth of each equilibration region, as
+    /// RPTSOL's SOLVD mnemonic requests. A region spans the mean depths of its
+    /// cells' top and bottom faces, with numerical aquifer cells at their
+    /// aquifer depths. It is represented by its last cell in input order
+    /// other than a numerical aquifer cell, whose saturation table and scaled
+    /// water end-points give the water saturations and whose PVT region gives
+    /// the water column.
+    void reportCompositionVersusDepth_(const EQUIL::Comp::InitialStateComputer<FluidSystem>& initialState,
+                                       const std::vector<int>& eqlnum) const
+    {
+        const auto& vanguard = this->simulator().vanguard();
+        const auto& comm = vanguard.gridView().comm();
+        const auto numRegions = vanguard.eclState().getInitConfig().getEquil().size();
+        const auto count = static_cast<int>(numRegions);
+        const auto& depths = vanguard.cellCenterDepths();
+        const auto aquiferCells =
+            vanguard.eclState().aquifer().numericalAquifers().allAquiferCells();
+
+        // Half the distance between the mean depths of a hexahedron's top and
+        // bottom faces, or between the extreme corners of another cell.
+        const auto halfThickness = [](const auto& geometry) {
+            const auto depth = [&geometry](const int corner) -> Scalar
+            { return geometry.corner(corner)[dimWorld - 1]; };
+            if (geometry.corners() == 8) {
+                Scalar topFace = 0;
+                Scalar bottomFace = 0;
+                for (int corner = 0; corner < 4; ++corner) {
+                    topFace += depth(corner);
+                    bottomFace += depth(corner + 4);
+                }
+                return std::abs(bottomFace - topFace) / 8;
+            }
+            Scalar shallowest = std::numeric_limits<Scalar>::max();
+            Scalar deepest = std::numeric_limits<Scalar>::lowest();
+            for (int corner = 0; corner < geometry.corners(); ++corner) {
+                shallowest = std::min(shallowest, depth(corner));
+                deepest = std::max(deepest, depth(corner));
+            }
+            return (deepest - shallowest) / 2;
+        };
+
+        // The last cell in input order represents a region, a numerical
+        // aquifer cell only if the region has no other: those rank first.
+        const auto representativeRank = [&aquiferCells,
+                                          numCartesian = vanguard.cartesianSize()](const auto cartesianCell)
+        {
+            return static_cast<int>(cartesianCell)
+                + (aquiferCells.contains(cartesianCell) ? 0 : numCartesian);
+        };
+
+        std::vector<Scalar> top(numRegions, std::numeric_limits<Scalar>::max());
+        std::vector<Scalar> bottom(numRegions, std::numeric_limits<Scalar>::lowest());
+        std::vector<int> lastCell(numRegions, -1);
+        for (const auto& element : elements(vanguard.gridView())) {
+            const auto cell = this->elementMapper().index(element);
+            const auto r = static_cast<std::size_t>(eqlnum[cell]);
+            const auto cartesianCell = vanguard.cartesianIndex(cell);
+            // A numerical aquifer cell sits at its aquifer depth.
+            const Scalar half = aquiferCells.contains(cartesianCell)
+                ? Scalar{0} : halfThickness(element.geometry());
+            top[r] = std::min(top[r], depths[cell] - half);
+            bottom[r] = std::max(bottom[r], depths[cell] + half);
+            lastCell[r] = std::max(lastCell[r], representativeRank(cartesianCell));
+        }
+        comm.min(top.data(), count);
+        comm.max(bottom.data(), count);
+        comm.max(lastCell.data(), count);
+
+        const bool waterActive = FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx);
+        std::vector<int> satTable(numRegions, -1);
+        std::vector<int> pvtRegion(numRegions, -1);
+        std::vector<Scalar> swl(numRegions, std::numeric_limits<Scalar>::lowest());
+        std::vector<Scalar> swu(numRegions, std::numeric_limits<Scalar>::lowest());
+        for (const auto& element : elements(vanguard.gridView())) {
+            const auto cell = this->elementMapper().index(element);
+            const auto r = static_cast<std::size_t>(eqlnum[cell]);
+            if (representativeRank(vanguard.cartesianIndex(cell)) == lastCell[r]) {
+                satTable[r] = this->materialLawManager().satnumRegionIdx(cell);
+                pvtRegion[r] = this->pvtnum_.empty() ? 0 : this->pvtnum_[cell];
+                if (waterActive) {
+                    const auto& eps = this->materialLawManager().oilWaterScaledEpsInfoDrainage(cell);
+                    swl[r] = eps.Swl;
+                    swu[r] = eps.Swu;
+                }
+            }
+        }
+        comm.max(satTable.data(), count);
+        comm.max(pvtRegion.data(), count);
+        comm.max(swl.data(), count);
+        comm.max(swu.data(), count);
+
+        if (comm.rank() != 0) {
+            return;
+        }
+        using ReportRegion = typename EQUIL::Comp::InitialStateComputer<FluidSystem>::ReportRegion;
+        std::vector<ReportRegion> regions(numRegions);
+        for (std::size_t r = 0; r < numRegions; ++r) {
+            // A region without cells is left out of the report.
+            if (satTable[r] < 0) {
+                continue;
+            }
+            regions[r] = ReportRegion{top[r], bottom[r],
+                                      waterActive ? swl[r] : Scalar{0},
+                                      waterActive ? swu[r] : Scalar{1},
+                                      static_cast<unsigned>(pvtRegion[r])};
+        }
+        std::array<std::string_view, FluidSystem::numComponents> componentNames{};
+        for (unsigned c = 0; c < componentNames.size(); ++c) {
+            componentNames[c] = FluidSystem::componentName(c);
+        }
+        const auto rows = initialState.compositionVersusDepth(regions);
+        std::string report;
+        for (std::size_t r = 0; r < numRegions; ++r) {
+            if (!rows[r].empty()) {
+                report += EQUIL::Comp::formatCompositionVersusDepth(
+                    r + 1, satTable[r] + 1, rows[r], componentNames,
+                    vanguard.eclState().getDeckUnitSystem());
+            }
+        }
+        OpmLog::note(report);
+    }
+
     void handleSolventBC(const BCState::BCFace& /* bc */, RateVector& /* rate */) const override
     {
         throw std::logic_error("solvent is disabled for compositional modeling and you're trying to add solvent to BC");
@@ -777,6 +1003,9 @@ private:
     }
 
     std::vector<InitialFluidState> initialFluidStates_;
+    /// Set by EQUIL until the initial flash has been checked, see
+    /// EQUIL::Comp::InitialStateComputer::twoPhaseCheckRegions().
+    std::optional<std::vector<int>> twoPhaseCheckRegions_;
 
     bool zmf_initialization_ {false};
 

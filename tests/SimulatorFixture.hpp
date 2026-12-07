@@ -102,6 +102,7 @@ struct SimulatorFixture
  * \param filename Path to the Eclipse deck file
  * \param test_name Name of the test (used in argv[0])
  * \param threads_per_process Number of threads per process (default: 1)
+ * \param options More command line options, such as "--lgr-backend=conforming"
  */
 template <class TypeTag>
 void setupSimulatorParameters(const std::string& filename,
@@ -155,7 +156,7 @@ initSimulator(const char* filename,
     using Simulator = GetPropType<TypeTag, Properties::Simulator>;
 
     setupSimulatorParameters<TypeTag>(filename, test_name, threads_per_process, options);
-    FlowGenericVanguard::readDeck(filename, parsing_strictness);
+    FlowGenericVanguard::readDeck(filename, /*ignoredKeywords=*/"", parsing_strictness);
     return std::make_unique<Simulator>();
 }
 

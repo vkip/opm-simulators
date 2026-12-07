@@ -45,6 +45,15 @@
 #include <string>
 #include <vector>
 
+namespace Opm::Parameters {
+
+// Damp the density of each wellbore section between two connections from one
+// time step to the next. By default, the hydrostatic offset of each connection
+// is damped instead.
+struct CompWellDampSectionDensities { static constexpr bool value = false; };
+
+} // namespace Opm::Parameters
+
 namespace Opm {
 
 class RegionVariableCollection;
@@ -79,6 +88,8 @@ public:
     // TODO: Scalar will probably to be TypeTag later
     using CompWellPtr = std::shared_ptr<CompWell<TypeTag> >;
     CompWellModel(Simulator& /*simulator*/, const NewtonIterationContext& /*iter_ctx*/);
+
+    static void registerParameters();
 
     // No extra dofs are inserted for wells. (we use a Schur complement.)
     [[nodiscard]] unsigned numDofs() const override
@@ -194,6 +205,10 @@ public:
 
     bool getWellConvergence() const;
 
+    // Stops or reopens the wells whose status does not fit the converged state
+    // of a time step; returns whether any did, so that the iterations go on.
+    bool updateWellStatusAtConvergence();
+
     // WellConnectionAuxiliaryModule uses these to put the connection cells into
     // the sparsity pattern
     int compressedIndexForInterior(std::size_t cartesian_cell_idx) const;
@@ -214,8 +229,16 @@ private:
      // we will need two to handle the changes between time stepping
      CompWellState<FluidSystem> comp_well_states_;
 
-     // saved state at beginning of report step, used to restore on failed timestep
+     // last accepted state, saved at the start of each report step and after each
+     // successful time step; a failed time step restarts from it
      CompWellState<FluidSystem> last_valid_comp_well_states_;
+
+     // limits of a Newton update of the wells, as for the black-oil wells
+     Scalar dwell_fraction_max_;
+     Scalar dbhp_max_rel_;
+     // damp the density of each wellbore section rather than the hydrostatic
+     // offset of each connection
+     bool damp_section_densities_;
 
      // this is needed for parallel running, not all the wells will be in the same process
      std::vector<Well> wells_ecl_;
@@ -237,11 +260,16 @@ private:
      void initWellContainer();
 
      void initWellConnectionData();
-     void initWellState();
+     void initWellState(unsigned report_step);
 
      void assemble(const double dt);
 
      void calculateExplicitQuantities();
+
+     // flow_comp registers the black-oil model parameters, flowexp_comp does
+     // not, so fall back to the default unless the parameter was given
+     template <class Param>
+     static Scalar wellNewtonLimit_();
 };
 
 } // end of namespace Opm

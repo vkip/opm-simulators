@@ -2763,6 +2763,22 @@ private:
                 this->fluxReduceSum_(step.capPressure);
             }
 
+            // Either kind of boundary in a thermal reduced run carries the
+            // enthalpy of what flows in, at the exterior cell's temperature.
+            if constexpr (enableEnergy) {
+                const auto& faces = dumper.data().boundaryFaces;
+                step.temperature.assign(faces.size(), 0.0);
+                for (std::size_t i = 0; i < faces.size(); ++i) {
+                    const auto exterior = vanguard.compressedIndex(faces[i].exteriorGlobalCell);
+                    if (this->fluxCellOwned_(exterior)) {
+                        const auto& fs = simulator_.model()
+                            .cachedIntensiveQuantities(exterior, /*timeIdx=*/0)->fluidState();
+                        step.temperature[i] = getValue(fs.temperature(pressurePhaseIdx));
+                    }
+                }
+                this->fluxReduceSum_(step.temperature);
+            }
+
             // Written in both modes: a reduced run needs these whatever kind of
             // boundary it uses, because the averages they rebuild drive the
             // wells, not the boundary.
