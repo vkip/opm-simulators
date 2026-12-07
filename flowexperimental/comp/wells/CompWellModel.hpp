@@ -202,6 +202,9 @@ public:
     const WellGroupEvents& reportStepStartEvents() const { return report_step_start_events_; }
     bool forceShutWellByName(const std::string& well_name, double simulation_time, bool dont_shut_grup_wells);
 
+    // THP workovers (WORKTHP) are not supported for compositional wells.
+    bool applyThpWorkovers(bool /* allow_repeat */) { return false; }
+
     template <class ReservoirCouplingSlave>
     void setReservoirCouplingSlave(ReservoirCouplingSlave*) {}
 

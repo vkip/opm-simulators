@@ -513,6 +513,8 @@ runStep(SimulatorTimer& timer)
         // solve for complete report step
         auto stepReport = solver_->step(timer, nullptr);
         report_ += stepReport;
+        // Without adaptive time stepping the step is not repeated after workovers.
+        simulator_.problem().wellModel().applyThpWorkovers(/*allow_repeat=*/false);
         // Pass simulation report to eclwriter for summary output
         simulator_.problem().setSubStepReport(stepReport);
         simulator_.problem().setSimulationReport(report_);

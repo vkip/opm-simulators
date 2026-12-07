@@ -1537,6 +1537,85 @@ namespace Opm
 
 
     template<typename TypeTag>
+    std::optional<std::pair<int, typename WellInterface<TypeTag>::Scalar>>
+    WellInterface<TypeTag>::
+    largestWaterCutCompletion(const Simulator& simulator,
+                              const WellTestState& well_test_state,
+                              DeferredLogger& deferred_logger) const
+    {
+        if (!FluidSystem::phaseIsActive(FluidSystem::waterPhaseIdx) ||
+            !FluidSystem::phaseIsActive(FluidSystem::oilPhaseIdx))
+        {
+            return std::nullopt;
+        }
+
+        // Slots follow the completions of the full connection list, so that
+        // all ranks sharing the well reduce over the same layout.
+        std::vector<int> complnums;
+        for (const auto& connection : this->well_ecl_.getConnections()) {
+            complnums.push_back(connection.complnum());
+        }
+        std::ranges::sort(complnums);
+        const auto [first_dup, last_dup] = std::ranges::unique(complnums);
+        complnums.erase(first_dup, last_dup);
+
+        const auto obtain = [](const Eval& value) { return getValue(value); };
+        const auto waterCompIdx = FluidSystem::canonicalToActiveCompIdx(FluidSystem::waterCompIdx);
+        const auto oilCompIdx = FluidSystem::canonicalToActiveCompIdx(FluidSystem::oilCompIdx);
+        const bool gas_active = FluidSystem::phaseIsActive(FluidSystem::gasPhaseIdx);
+
+        // Water and oil surface rates per unit drawdown, per completion.
+        std::vector<Scalar> rates(2 * complnums.size(), Scalar{0});
+        std::vector<Scalar> mob(this->num_conservation_quantities_, Scalar{0});
+        for (const auto& [complnum, perfs] : this->getCompletions()) {
+            if (well_test_state.completion_is_closed(this->name(), complnum)) {
+                continue;
+            }
+            const auto slot = std::ranges::lower_bound(complnums, complnum) - complnums.begin();
+            for (const int perf : perfs) {
+                const int cell_idx = this->well_cells_[perf];
+                const auto& fs = simulator.model().intensiveQuantities(cell_idx, /*timeIdx=*/0).fluidState();
+
+                this->getMobility(simulator, perf, mob, obtain, deferred_logger);
+                Scalar trans_mult(0.0);
+                this->getTransMult(trans_mult, simulator, cell_idx, obtain);
+                const Scalar tw = this->well_index_[perf] * trans_mult;
+
+                Scalar oil = mob[oilCompIdx] * getValue(fs.invB(FluidSystem::oilPhaseIdx));
+                if (gas_active) {
+                    const auto gasCompIdx = FluidSystem::canonicalToActiveCompIdx(FluidSystem::gasCompIdx);
+                    oil += getValue(fs.Rv()) * mob[gasCompIdx]
+                        * getValue(fs.invB(FluidSystem::gasPhaseIdx));
+                }
+                rates[2 * slot] += tw * mob[waterCompIdx] * getValue(fs.invB(FluidSystem::waterPhaseIdx));
+                rates[2 * slot + 1] += tw * oil;
+            }
+        }
+
+        const auto& comm = this->parallel_well_info_.communication();
+        if (comm.size() > 1) {
+            comm.sum(rates.data(), rates.size());
+        }
+
+        std::optional<std::pair<int, Scalar>> largest;
+        for (std::size_t slot = 0; slot < complnums.size(); ++slot) {
+            const Scalar water = rates[2 * slot];
+            const Scalar liquid = water + rates[2 * slot + 1];
+            if (!(water > 0.0) || !(liquid > 0.0)) {
+                continue;
+            }
+            const Scalar water_cut = water / liquid;
+            if (!largest.has_value() || water_cut > largest->second) {
+                largest = std::make_pair(complnums[slot], water_cut);
+            }
+        }
+
+        return largest;
+    }
+
+
+
+    template<typename TypeTag>
     void
     WellInterface<TypeTag>::
     gliftBeginTimeStepWellTestUpdateALQ(const Simulator& simulator,

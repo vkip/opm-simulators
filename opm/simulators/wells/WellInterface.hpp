@@ -65,6 +65,8 @@ namespace Opm {
 #include <opm/material/densead/Evaluation.hpp>
 
 #include <limits>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace Opm
@@ -340,6 +342,22 @@ public:
     void checkWellOperability(const Simulator& simulator,
                               const WellStateType& well_state,
                               const GroupStateHelperType& groupStateHelper);
+
+    //! \brief The open completion with the largest water cut, for a workover
+    //!        of a producer that cannot flow at its THP limit (WORKTHP).
+    //!
+    //! The well does not flow, so the water cut of a completion is that of the
+    //! fluids it would produce at a common drawdown, from the mobilities in its
+    //! cells.  Completions closed in \p well_test_state, and completions that
+    //! would not produce water, are not candidates.  Collective over the ranks
+    //! sharing the well.
+    //!
+    //! \return Completion number and its water cut, or nullopt if no open
+    //!         completion would produce water.
+    std::optional<std::pair<int, Scalar>>
+    largestWaterCutCompletion(const Simulator& simulator,
+                              const WellTestState& well_test_state,
+                              DeferredLogger& deferred_logger) const;
 
     void gliftBeginTimeStepWellTestUpdateALQ(const Simulator& simulator,
                                              WellStateType& well_state,

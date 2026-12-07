@@ -177,6 +177,22 @@ template<class Scalar> class WellContributions;
                 timeStepSucceeded(simulator_.time(), simulator_.timeStepSize());
             }
 
+            //! \brief Work over the producers that cannot flow at their THP
+            //!        limit at the end of the converged time step (WORKTHP).
+            //!
+            //! Instead of being closed, such a producer has its open
+            //! completion with the largest water cut closed (and those below
+            //! it for +CON), within the availability of the workover rig
+            //! (WORKLIM), and is revived at the start of the next time step.
+            //! Must be called on all ranks, before endTimeStep().
+            //!
+            //! \param allow_repeat Whether the time step may be repeated.
+            //! \return Whether the time step should be repeated with the
+            //!         workovers in force from its start, because workovers
+            //!         were performed and the limit tolerance (WLIMTOL) is
+            //!         less than one.  A time step is repeated at most once.
+            bool applyThpWorkovers(const bool allow_repeat);
+
             void endEpisode()
             {
                 endReportStep();

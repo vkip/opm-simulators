@@ -970,7 +970,16 @@ run()
         auto substep_report = runSubStep_();
         markFirstSubStepAsFinished_();  // Needed for reservoir coupling
 
-        if (substep_report.converged || checkContinueOnUnconvergedSolution_(dt)) {
+        const bool converged = substep_report.converged || checkContinueOnUnconvergedSolution_(dt);
+        if (converged && solver_().model().wellModel().applyThpWorkovers(/*allow_repeat=*/true)) {
+            // Repeat the time step with the well workovers in force from its start.
+            OPM_TIMEBLOCK(repeatAfterWorkovers);
+            substep_report.converged = false;
+            report += substep_report;
+            this->substep_timer_.setLastStepFailed(true);
+            setTimeStep_(dt);
+        }
+        else if (converged) {
             Dune::Timer perfTimer;
             perfTimer.start();
             // Pass substep to eclwriter for summary output

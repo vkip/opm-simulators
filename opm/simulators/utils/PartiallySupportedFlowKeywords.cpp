@@ -333,6 +333,12 @@ partiallySupported()
             },
          },
          {
+            "WORKTHP",
+            {
+               {2,{true, allow_values<std::string> {"NONE", "CON", "+CON"}, "WORKTHP(PROCEDURE): only the NONE, CON and +CON workover procedures are supported"}}, // WORK_OVER_PROCEDURE
+            },
+         },
+         {
             "WPAVE",
             {
                 {4,{false, allow_values<std::string> {"OPEN"}, "WPAVE(WPAVE4) Connection flag not really supported. Should be OPEN or defaulted."}}, // CONNECTION
@@ -762,6 +768,18 @@ partiallySupported()
             "WLIFTOPT",
             {
                {6,{true, allow_values<double> {0}, "WLIFTOPT(OPTGAS): incremental gas weighting not supported"}}, // DELTA_GAS_RATE_WEIGHT_FACTOR
+            },
+         },
+         {
+            "WLIMTOL",
+            {
+               {1,{false, allow_values<double> {}, "WLIMTOL(TOLERANCE): the tolerance only applies to the workovers of wells that cannot flow at their THP limit (WORKTHP); a time step is not repeated after the violation of other limits"}}, // TOLERANCE_FRACTION
+            },
+         },
+         {
+            "WORKLIM",
+            {
+               {1,{false, allow_values<double> {}, "WORKLIM(TIME): only the workovers of wells that cannot flow at their THP limit (WORKTHP) take workover rig time"}}, // LIMIT
             },
          },
    };

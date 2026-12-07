@@ -2446,7 +2446,8 @@ operator==(const BlackoilWellModelGeneric& rhs) const
         && this->switched_inj_groups_ == rhs.switched_inj_groups_
         && this->closed_offending_wells_ == rhs.closed_offending_wells_
         && this->gen_gaslift_ == rhs.gen_gaslift_
-        && this->well_performance_event_tracker_ == rhs.well_performance_event_tracker_;
+        && this->well_performance_event_tracker_ == rhs.well_performance_event_tracker_
+        && this->workover_rig_ == rhs.workover_rig_;
 }
 
 

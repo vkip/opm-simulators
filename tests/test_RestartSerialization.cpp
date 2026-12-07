@@ -388,6 +388,7 @@ public:
         switched_inj_groups_ = {{"test4", {controls, {}, controls} }};
         closed_offending_wells_ = {{"test4", {"test5", "test6"}}};
         well_performance_event_tracker_ = WellPerformanceEventTracker::serializationTestObject();
+        workover_rig_ = WorkoverRig::serializationTestObject();
     }
 
     void calcResvCoeff(const int, const int, const std::vector<double>&, std::vector<double>&) const override

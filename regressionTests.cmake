@@ -1750,6 +1750,25 @@ add_test_compareECLFiles(
     --enable-tuning=true
 )
 
+foreach(test 01 02 03 04)
+  add_test_compareECLFiles(
+    CASENAME
+      workthp_${test}
+    FILENAME
+      WORKTHP-${test}
+    SIMULATOR
+      flow
+    DEV_SIMULATOR
+      flow_oilwater
+    ABS_TOL
+      ${abs_tol}
+    REL_TOL
+      ${rel_tol}
+    DIR
+      workthp
+  )
+endforeach()
+
 add_test_compareECLFiles(
   CASENAME
     weldraw_01

@@ -46,6 +46,7 @@
 #include <opm/simulators/wells/WellProdIndexCalculator.hpp>
 #include <opm/simulators/wells/WellTracerRate.hpp>
 #include <opm/simulators/wells/WGState.hpp>
+#include <opm/simulators/wells/WorkoverRig.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -316,6 +317,7 @@ public:
         serializer(closed_offending_wells_);
         serializer(gen_gaslift_);
         serializer(well_performance_event_tracker_);
+        serializer(workover_rig_);
     }
 
     bool operator==(const BlackoilWellModelGeneric& rhs) const;
@@ -692,6 +694,18 @@ protected:
                           double simulation_time);
 
     WellPerformanceEventTracker well_performance_event_tracker_;
+
+    // The workover rig of the field (WORKLIM), used by THP workovers (WORKTHP).
+    WorkoverRig workover_rig_{};
+
+    // Producers that could not flow at their THP limit at the end of the
+    // current time step, and were handled by a THP workover instead of being
+    // closed.
+    std::unordered_set<std::string> thp_workover_wells_;
+
+    // Whether the current time step has been repeated after THP workovers
+    // (WLIMTOL).  A time step is repeated at most once.
+    bool time_step_repeated_for_workovers_{false};
 
     GuideRate guideRate_;
     std::unique_ptr<VFPProperties<Scalar, IndexTraits>> vfp_properties_{};

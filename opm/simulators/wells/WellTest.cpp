@@ -548,6 +548,7 @@ updateWellTestStateEconomic(const SingleWellState<Scalar, IndexTraits>& ws,
                                                        when, reason,
                                                        "the well", // WECON reports a well-level ratio
                                                        closed_this_event,
+                                                       WellTestConfig::Reason::ECONOMIC,
                                                        deferred_logger);
                     if (well_shut) {
                         break;
@@ -760,7 +761,9 @@ updateWellTestStateCECON(const SingleWellState<Scalar, IndexTraits>& ws,
                                                simulation_time, write_message_to_opmlog,
                                                well_test_state, when, reason,
                                                "its", // CECON reports the completion's own ratio
-                                               closed_this_event, deferred_logger);
+                                               closed_this_event,
+                                               WellTestConfig::Reason::ECONOMIC,
+                                               deferred_logger);
                 if (well_test_state.well_is_closed(well_.name())) {
                     return;
                 }
@@ -800,6 +803,7 @@ closeOffendingCompletion(const int offending_completion,
                          const std::string& reason,
                          const std::string_view ratio_subject,
                          std::unordered_set<int>& closed_this_event,
+                         const WTest::Reason well_closure_reason,
                          DeferredLogger& deferred_logger) const
 {
     // A real completion number is always >= 1; a non-positive value is a bug.
@@ -875,7 +879,7 @@ closeOffendingCompletion(const int offending_completion,
     }
 
     if (allCompletionsClosed) {
-        well_test_state.close_well(well_.name(), WellTestConfig::Reason::ECONOMIC, simulation_time);
+        well_test_state.close_well(well_.name(), well_closure_reason, simulation_time);
         // if all the completion/connections are closed, the well can only be SHUT
         if (write_message_to_opmlog) {
             const std::string& sep = economicLimitMessageSeparator();
@@ -987,6 +991,31 @@ updateWellTestStatePhysical(const double simulation_time,
             deferred_logger.info(msg);
         }
     }
+}
+
+template<typename Scalar, typename IndexTraits>
+void WellTest<Scalar, IndexTraits>::
+closeThpWorkoverCompletion(const int completion,
+                           const bool close_below,
+                           const Scalar water_cut,
+                           const double simulation_time,
+                           const bool write_message_to_opmlog,
+                           WellTestState& well_test_state,
+                           const UnitSystem& unit_system,
+                           const time_point start_time,
+                           DeferredLogger& deferred_logger) const
+{
+    const std::string when = economicLimitWhenString(unit_system, start_time, simulation_time);
+    const std::string reason =
+        fmt::format("cannot flow at its THP limit, and this completion has "
+                    "the largest water cut {:.4e}", water_cut);
+
+    std::unordered_set<int> closed_this_event;
+    this->closeOffendingCompletion(completion, close_below, simulation_time,
+                                   write_message_to_opmlog, well_test_state,
+                                   when, reason, "the well", closed_this_event,
+                                   WellTestConfig::Reason::PHYSICAL,
+                                   deferred_logger);
 }
 
 template class WellTest<double, BlackOilDefaultFluidSystemIndices>;

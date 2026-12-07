@@ -29,12 +29,14 @@
 #include <opm/simulators/wells/BlackoilWellModel.hpp>
 #endif
 
+#include <opm/grid/common/CommunicationUtils.hpp>
 #include <opm/grid/utility/cartesianToCompressed.hpp>
 
 #include <opm/input/eclipse/Schedule/Action/Actions.hpp>
 #include <opm/input/eclipse/Schedule/Network/Balance.hpp>
 #include <opm/input/eclipse/Schedule/Network/ExtNetwork.hpp>
 #include <opm/input/eclipse/Schedule/Well/PAvgDynamicSourceData.hpp>
+#include <opm/input/eclipse/Schedule/Well/NameOrder.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellMatcher.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellTestConfig.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellEconProductionLimits.hpp>
@@ -43,11 +45,13 @@
 
 #include <opm/simulators/wells/BlackoilWellModelConstraints.hpp>
 #include <opm/simulators/wells/BlackoilWellModelNldd.hpp>
+#include <opm/simulators/wells/EconomicLimitsMessage.hpp>
 #include <opm/simulators/wells/GuideRateHandler.hpp>
 #include <opm/simulators/wells/ParallelPAvgDynamicSourceData.hpp>
 #include <opm/simulators/wells/ParallelWBPCalculation.hpp>
 #include <opm/simulators/wells/VFPProperties.hpp>
 #include <opm/simulators/wells/WellFractureFlowSplit.hpp>
+#include <opm/simulators/wells/WellTest.hpp>
 #include <opm/simulators/wells/GroupStateHelper.hpp>
 
 #include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
@@ -707,6 +711,158 @@ namespace Opm {
 
 
 
+    template<typename TypeTag>
+    bool
+    BlackoilWellModel<TypeTag>::
+    applyThpWorkovers(const bool allow_repeat)
+    {
+        OPM_TIMEFUNCTION();
+        this->thp_workover_wells_.clear();
+
+        const int reportStepIdx = simulator_.episodeIndex();
+        const auto& sched_state = this->schedule()[reportStepIdx];
+        const auto has_workover = [](const Well& well)
+        {
+            const auto workover = well.getTHPWorkover();
+            return (workover == Well::THPWorkover::CON) ||
+                   (workover == Well::THPWorkover::CONP);
+        };
+
+        // Decided from the schedule, so that all ranks agree.
+        if (std::ranges::none_of(sched_state.well_order(),
+                                 [&sched_state, &has_workover](const auto& wname)
+                                 { return has_workover(sched_state.wells.get(wname)); }))
+        {
+            return false;
+        }
+
+        auto logger_guard = this->groupStateHelper().pushLogger();
+        auto& deferred_logger = this->groupStateHelper().deferredLogger();
+
+        const auto& summary_state = simulator_.vanguard().summaryState();
+        const double step_start = simulator_.time();
+        const double step_end = step_start + simulator_.timeStepSize();
+
+        // Producers that cannot flow at their THP limit, and the completion
+        // with the largest water cut of each, if any.
+        std::map<std::string, std::optional<std::pair<int, Scalar>>> dead_wells;
+        std::vector<int> local_candidates; // (well sequence index, completion or 0)
+        for (const auto& well : well_container_) {
+            const auto& wname = well->name();
+            if (!has_workover(well->wellEcl()) || !well->isProducer() ||
+                this->wellTestState().well_is_closed(wname) ||
+                (this->wellState().well(wname).status != Well::Status::OPEN) ||
+                !well->wellHasTHPConstraints(summary_state))
+            {
+                continue;
+            }
+
+            well->checkWellOperability(simulator_, this->wellState(), this->groupStateHelper());
+            if (well->isOperableAndSolvable()) {
+                continue;
+            }
+
+            this->thp_workover_wells_.insert(wname);
+            const auto largest =
+                well->largestWaterCutCompletion(simulator_, this->wellTestState(), deferred_logger);
+            dead_wells.emplace(wname, largest);
+
+            if (well->parallelWellInfo().isOwner()) {
+                local_candidates.push_back(static_cast<int>(well->wellEcl().seqIndex()));
+                local_candidates.push_back(largest.has_value() ? largest->first : 0);
+            }
+        }
+
+        // The workover rig is assigned to the wells in the order they were
+        // defined.  A well with no completion to close does not take it.
+        const auto all_candidates = allGatherv(local_candidates, this->comm_).first;
+        std::vector<std::pair<int, int>> candidates;
+        for (std::size_t i = 0; i + 1 < all_candidates.size(); i += 2) {
+            candidates.emplace_back(all_candidates[i], all_candidates[i + 1]);
+        }
+        std::ranges::sort(candidates);
+
+        std::unordered_set<int> worked_over;
+        for (const auto& [seq_index, complnum] : candidates) {
+            if ((complnum > 0) &&
+                this->workover_rig_.assign(step_start, step_end, sched_state.worklim()))
+            {
+                worked_over.insert(seq_index);
+            }
+        }
+
+        const bool repeat = allow_repeat && !worked_over.empty() &&
+            (sched_state.wlimtol() < 1.0) && !this->time_step_repeated_for_workovers_;
+
+        // When the time step is repeated, the workovers are in force from its start.
+        const double workover_time = repeat ? step_start : step_end;
+        const auto& unit_system = this->eclipseState().getUnits();
+        const auto start_time = this->schedule().getStartTime();
+        const std::string& sep = economicLimitMessageSeparator();
+        for (const auto& well : well_container_) {
+            const auto dead = dead_wells.find(well->name());
+            if (dead == dead_wells.end()) {
+                continue;
+            }
+
+            const auto& [wname, largest] = *dead;
+            const bool owner = well->parallelWellInfo().isOwner();
+            const bool worked = worked_over.contains(static_cast<int>(well->wellEcl().seqIndex()));
+            if (owner) {
+                std::string action;
+                if (worked) {
+                    action = "and worked over to reduce its water cut";
+                }
+                else if (largest.has_value()) {
+                    action = fmt::format("but its workover is postponed, as the workover rig is "
+                                         "occupied until {:.2f} {}",
+                                         unit_system.from_si(UnitSystem::measure::time,
+                                                             this->workover_rig_.freeTime()),
+                                         unit_system.name(UnitSystem::measure::time));
+                }
+                else {
+                    action = "but no completion is closed, as none would produce water";
+                }
+                deferred_logger.info(
+                    fmt::format("{}\nWell {} cannot flow at its THP limit {}.\n"
+                                "It will be revived at the start of the next time step,\n{}.\n{}",
+                                sep, wname,
+                                economicLimitWhenString(unit_system, start_time, step_start),
+                                action, sep));
+            }
+
+            if (!worked) {
+                continue;
+            }
+
+            const bool close_below = well->wellEcl().getTHPWorkover() == Well::THPWorkover::CONP;
+            const WellTest<Scalar, IndexTraits> well_test(*well);
+            well_test.closeThpWorkoverCompletion(largest->first, close_below, largest->second,
+                                                 workover_time, owner, this->wellTestState(),
+                                                 unit_system, start_time, deferred_logger);
+            if (repeat) {
+                // The repeated time step starts from the last valid state.
+                well_test.closeThpWorkoverCompletion(largest->first, close_below, largest->second,
+                                                     workover_time, /*write_message_to_opmlog=*/false,
+                                                     this->last_valid_wgstate_.well_test_state,
+                                                     unit_system, start_time, deferred_logger);
+            }
+        }
+
+        if (repeat) {
+            this->time_step_repeated_for_workovers_ = true;
+            if (this->comm_.rank() == 0) {
+                deferred_logger.info(
+                    fmt::format("{}\nWells that could not flow at their THP limits have been worked over,\n"
+                                "and the limit tolerance (WLIMTOL) is less than one.  The time step\n"
+                                "is repeated, with the workovers in force from its start {}.\n{}",
+                                sep, economicLimitWhenString(unit_system, start_time, step_start), sep));
+            }
+        }
+
+        return repeat;
+    }
+
     // called at the end of a time step
     template<typename TypeTag>
     void
@@ -715,6 +871,7 @@ namespace Opm {
     {
         this->closed_this_step_.clear();
         this->retry_shut_wells_.clear();
+        this->time_step_repeated_for_workovers_ = false;
 
         // time step is finished and we are not any more at the beginning of an report step
         this->report_step_starts_ = false;
@@ -795,6 +952,7 @@ namespace Opm {
         const double closure_time = simulationTime + dt;
 
         updateWellTestState(closure_time, this->wellTestState());
+        this->thp_workover_wells_.clear();
 
         // check group sales limits at the end of the timestep
         const Group& fieldGroup = this->schedule_.getGroup("FIELD", reportStepIdx);
@@ -2043,21 +2201,26 @@ namespace Opm {
         auto& local_deferredLogger = this->groupStateHelper().deferredLogger();
         for (const auto& well : well_container_) {
             const auto& wname = well->name();
-            const auto wasClosed = wellTestState.well_is_closed(wname);
-            well->checkWellOperability(simulator_,
-                                       this->wellState(),
-                                       this->groupStateHelper());
-            const bool under_zero_target =
-                well->wellUnderZeroGroupRateTarget(this->groupStateHelper());
-            well->updateWellTestState(this->wellState().well(wname),
-                                      simulationTime,
-                                      /*writeMessageToOPMLog=*/ true,
-                                      /*during_well_test=*/ false,
-                                      under_zero_target,
-                                      wellTestState,
-                                      this->eclipseState().getUnits(),
-                                      this->schedule().getStartTime(),
-                                      local_deferredLogger);
+            // A producer worked over by applyThpWorkovers() is not closed for
+            // being unable to flow, and its economic limits are not checked.
+            const bool thp_workover = this->thp_workover_wells_.contains(wname);
+            const auto wasClosed = !thp_workover && wellTestState.well_is_closed(wname);
+            if (!thp_workover) {
+                well->checkWellOperability(simulator_,
+                                           this->wellState(),
+                                           this->groupStateHelper());
+                const bool under_zero_target =
+                    well->wellUnderZeroGroupRateTarget(this->groupStateHelper());
+                well->updateWellTestState(this->wellState().well(wname),
+                                          simulationTime,
+                                          /*writeMessageToOPMLog=*/ true,
+                                          /*during_well_test=*/ false,
+                                          under_zero_target,
+                                          wellTestState,
+                                          this->eclipseState().getUnits(),
+                                          this->schedule().getStartTime(),
+                                          local_deferredLogger);
+            }
 
             if (!wasClosed && wellTestState.well_is_closed(wname)) {
                 this->closed_this_step_.insert(wname);

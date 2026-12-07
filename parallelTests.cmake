@@ -267,6 +267,30 @@ add_test_compare_parallel_simulation(
     --partition-method=simple
 )
 
+# WORKTHP workovers of two producers sharing the workover rig (WORKLIM).
+add_test_compare_parallel_simulation(
+  CASENAME
+    workthp_04
+  FILENAME
+    WORKTHP-04
+  DIR
+    workthp
+  SIMULATOR
+    flow
+  DEV_SIMULATOR
+    flow_oilwater
+  ABS_TOL
+    ${abs_tol_parallel}
+  REL_TOL
+    ${rel_tol_parallel}
+  MPI_PROCS
+    2
+  TEST_ARGS
+    --linear-solver-reduction=1e-7
+    --tolerance-cnv=5e-6
+    --tolerance-mb=1e-8
+)
+
 # A test for distributed standard wells. We load distribute only along the z-axis
 add_test_compare_parallel_simulation(
   CASENAME

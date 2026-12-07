@@ -44,6 +44,7 @@ class UnitSystem;
 class WellEconProductionLimits;
 template<typename Scalar, typename IndexTraits> class WellInterfaceGeneric;
 class WellTestState;
+namespace WTest { enum class Reason; }
 
 //! \brief Class for performing well tests.
 template<typename Scalar, typename IndexTraits>
@@ -91,6 +92,20 @@ public:
                                      const bool write_message_to_opmlog,
                                      WellTestState& well_test_state,
                                      DeferredLogger& deferred_logger) const;
+
+    //! \brief Work over a producer that cannot flow at its THP limit (WORKTHP
+    //!        CON / +CON): close \p completion, which has the largest water
+    //!        cut \p water_cut, and with \p close_below every completion below
+    //!        it.  The well is shut if this leaves no completion open.
+    void closeThpWorkoverCompletion(const int completion,
+                                    const bool close_below,
+                                    const Scalar water_cut,
+                                    const double simulation_time,
+                                    const bool write_message_to_opmlog,
+                                    WellTestState& well_test_state,
+                                    const UnitSystem& unit_system,
+                                    const time_point start_time,
+                                    DeferredLogger& deferred_logger) const;
 
 private:
     struct RatioLimitCheckReport {
@@ -231,7 +246,7 @@ private:
     //!        wellbore), adding them to \p closed_this_event. \p when / \p reason
     //!        are the pre-formatted clauses of the logged closure message.
     //!        Returns true if this left the well with no open completions, i.e.
-    //!        the well has been shut.
+    //!        the well has been shut, with \p well_closure_reason.
     //!
     //! \param ratio_subject  Owner of the violated ratio in the closing message,
     //!                inserted as "because \p ratio_subject \p reason". WECON
@@ -246,6 +261,7 @@ private:
                                   const std::string& reason,
                                   std::string_view ratio_subject,
                                   std::unordered_set<int>& closed_this_event,
+                                  WTest::Reason well_closure_reason,
                                   DeferredLogger& deferred_logger) const;
 
     const WellInterfaceGeneric<Scalar, IndexTraits>& well_; //!< Reference to well interface
