@@ -167,8 +167,8 @@ public:
     const ParallelWellInfo<Scalar>& parallelWellInfo() const { return parallel_well_info_; }
 
     /// Throw a NumericalProblem on all the ranks sharing this well if any of them
-    /// had \p failure in its own perforations. Collective over the well's ranks.
-    void throwPerforationFailureOnAllRanks(const std::optional<std::string>& failure) const;
+    /// had a \p failure (e.g. in its own perforations). Collective over the well's ranks.
+    void throwNumericalProblemOnAllRanks(const std::optional<std::string>& failure) const;
 
     /// Whether \p b holds on any of the well's ranks; a disagreement is reported on
     /// stderr with \p where. Collective over the well's ranks.
