@@ -204,6 +204,11 @@ namespace Opm {
         std::vector<Scalar> getPrimaryVars() const override;
 
         int setPrimaryVars(typename std::vector<Scalar>::const_iterator it) override;
+
+        bool updateConnectionRatesAtFixedWellState(const Simulator& simulator,
+                                                   WellStateType& well_state,
+                                                   DeferredLogger& deferred_logger) override;
+
         void addBCDMatrix(std::vector<typename Base::BMatrix>& b_matrices,
                           std::vector<typename Base::CMatrix>& c_matrices,
                           std::vector<typename Base::DMatrix>& d_matrices,
@@ -226,6 +231,9 @@ namespace Opm {
     protected:
         // regularize msw equation
         bool regularize_;
+        // Whether the last assembly allowed crossflow (it is a decision over
+        // all the well's processes).
+        bool assembly_allow_cf_{true};
 
         // the initial amount of fluids in each segment under surface condition
         std::vector<std::vector<Scalar> > segment_fluid_initial_;

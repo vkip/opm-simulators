@@ -394,6 +394,13 @@ template<class Scalar> class WellContributions;
                                                 const std::vector<int>& domain_cells,
                                                 const std::vector<bool>& interior);
 
+            // Add the rates of the wells without a subdomain (solved in the
+            // global iterations only) in the cells of a domain to cellRates_,
+            // re-evaluated at the wells' fixed pressures, with their
+            // derivatives (at fixed rates where that is not possible).
+            void addGlobalOnlyWellRatesForDomain(const std::map<std::string, int>& well_domain_map,
+                                                 const std::vector<int>& domain_cells);
+
             const Grid& grid() const
             { return simulator_.vanguard().grid(); }
 

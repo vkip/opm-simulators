@@ -1727,8 +1727,36 @@ namespace Opm {
         };
         for (const auto& well : well_container_) {
             const auto it = well_domain_map.find(well->name());
-            if (it != well_domain_map.end() && it->second != domainIndex) {
+            // Wells without a subdomain (negative index) are added by
+            // addGlobalOnlyWellRatesForDomain().
+            if (it != well_domain_map.end() && it->second != domainIndex && it->second >= 0) {
                 well->addConstantCellRates(cellRates_, in_overlap);
+            }
+        }
+    }
+
+    template<typename TypeTag>
+    void
+    BlackoilWellModel<TypeTag>::
+    addGlobalOnlyWellRatesForDomain(const std::map<std::string, int>& well_domain_map,
+                                    const std::vector<int>& domain_cells)
+    {
+        const auto in_domain = [&domain_cells](const int cell)
+        {
+            return std::ranges::binary_search(domain_cells, cell);
+        };
+        auto& deferred_logger = this->groupStateHelper().deferredLogger();
+        for (const auto& well : well_container_) {
+            const auto it = well_domain_map.find(well->name());
+            if (it == well_domain_map.end() || it->second >= 0
+                || std::ranges::none_of(well->cells(), in_domain)) {
+                continue;
+            }
+            if (well->updateConnectionRatesAtFixedWellState(simulator_, this->wellState(),
+                                                            deferred_logger)) {
+                well->addCellRates(cellRates_, in_domain);
+            } else {
+                well->addConstantCellRates(cellRates_, in_domain);
             }
         }
     }
