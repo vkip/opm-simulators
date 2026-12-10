@@ -149,6 +149,9 @@ public:
     void setValue(const int idx, const Scalar val)
     { value_[idx] = val; }
 
+    //! \brief Set all values and their evaluations.
+    void setValues(const std::vector<Scalar>& values);
+
     //! \brief Get scaled well fraction values for all phases, based on the current primary variable values.
     void scaledWellFractions(std::vector<Scalar>& fractions,
                              DeferredLogger& deferred_logger) const;

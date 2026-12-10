@@ -45,6 +45,7 @@
 #include <opm/simulators/wells/WellInterfaceGeneric.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -572,7 +573,12 @@ sumDistributed(Parallel::Communication comm, std::span<Scalar> extra)
     }
     std::copy(extra.begin(), extra.end(), pos);
 
+    const std::size_t num_seg_values = perforated_segments_.size() * seg_size;
+    remote_.assign(sum_buffer_.begin(), sum_buffer_.begin() + num_seg_values);
     comm.sum(sum_buffer_.data(), sum_buffer_.size());
+    for (std::size_t i = 0; i < num_seg_values; ++i) {
+        remote_[i] = sum_buffer_[i] - remote_[i];
+    }
 
     std::size_t k = 0;
     for (const int seg : perforated_segments_) {
@@ -588,6 +594,29 @@ sumDistributed(Parallel::Communication comm, std::span<Scalar> extra)
     }
     for (auto& e : extra) {
         e = sum_buffer_[k++];
+    }
+}
+
+template<class Scalar, typename IndexTraits, int numWellEq, int numEq>
+void MultisegmentWellEquations<Scalar, IndexTraits, numWellEq, numEq>::
+addRemoteContributions(const std::vector<Scalar>& dw)
+{
+    constexpr std::size_t seg_size = numWellEq * numWellEq + numWellEq;
+    assert(remote_.size() == perforated_segments_.size() * seg_size);
+    std::size_t k = 0;
+    for (const int seg : perforated_segments_) {
+        auto& d = duneD_[seg][seg];
+        const Scalar* d_rem = &remote_[k];
+        const Scalar* r_rem = d_rem + numWellEq * numWellEq;
+        const Scalar* dw_seg = &dw[seg * numWellEq];
+        for (int i = 0; i < numWellEq; ++i) {
+            resWell_[seg][i] += r_rem[i];
+            for (int j = 0; j < numWellEq; ++j) {
+                resWell_[seg][i] += d_rem[i * numWellEq + j] * dw_seg[j];
+                d[i][j] += d_rem[i * numWellEq + j];
+            }
+        }
+        k += seg_size;
     }
 }
 

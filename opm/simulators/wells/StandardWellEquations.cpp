@@ -528,8 +528,33 @@ template<typename Scalar, typename IndexTraits, int numEq>
 void StandardWellEquations<Scalar, IndexTraits, numEq>::
 sumDistributed(Parallel::Communication comm)
 {
+    if (comm.size() == 1) {
+        return;
+    }
+    const VectorBlockWellType local_res = resWell_[0];
+    const DiagMatrixBlockWellType local_D = duneD_[0][0];
   // accumulate resWell_ and duneD_ in parallel to get effects of all perforations (might be distributed)
     wellhelpers::sumDistributedWellEntries(duneD_[0][0], resWell_[0], comm);
+    remoteRes_ = resWell_[0];
+    remoteRes_ -= local_res;
+    remoteD_ = duneD_[0][0];
+    remoteD_ -= local_D;
+}
+
+template<typename Scalar, typename IndexTraits, int numEq>
+void StandardWellEquations<Scalar, IndexTraits, numEq>::
+addRemoteContributions(const std::vector<Scalar>& dw)
+{
+    assert(dw.size() == remoteRes_.size());
+    auto& res = resWell_[0];
+    auto& D = duneD_[0][0];
+    for (std::size_t i = 0; i < remoteRes_.size(); ++i) {
+        res[i] += remoteRes_[i];
+        for (std::size_t j = 0; j < dw.size(); ++j) {
+            res[i] += remoteD_[i][j] * dw[j];
+            D[i][j] += remoteD_[i][j];
+        }
+    }
 }
 
 #define INSTANTIATE(T,N)                                                              \

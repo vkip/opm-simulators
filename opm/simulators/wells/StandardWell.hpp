@@ -251,6 +251,15 @@ namespace Opm
                                                    WellStateType& well_state,
                                                    DeferredLogger& deferred_logger) override;
 
+        bool supportsRankLocalSolve() const override
+        {
+            return !Base::has_polymermw;
+        }
+
+        void beginRankLocalSolve(const WellStateType& well_state) override;
+
+        void endRankLocalSolve(const Simulator& simulator, WellStateType& well_state) override;
+
         void getScaledWellFractions(std::vector<Scalar>& scaled_fractions,
                                     DeferredLogger& deferred_logger) const override;
 
@@ -276,6 +285,12 @@ namespace Opm
         // Whether the last assembly allowed crossflow (it is a decision over
         // all the well's processes).
         bool assembly_allow_cf_{true};
+        // Primary variables at the last assembly over several processes, around which
+        // the other processes' part enters a rank-local solve.
+        std::vector<Scalar> remote_w0_;
+        // State to return to after a rank-local solve.
+        std::optional<SingleWellState<Scalar, IndexTraits>> rank_local_ws_;
+        std::vector<Scalar> rank_local_pv_;
 
         // updating the well_state based on well solution dwells
         void updateWellState(const Simulator& simulator,

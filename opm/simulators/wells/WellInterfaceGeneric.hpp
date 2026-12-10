@@ -267,6 +267,13 @@ public:
         return 0;
     }
 
+    //! \brief Whether one process's part of the well, if distributed, can be solved
+    //! on its own (see WellInterface::beginRankLocalSolve()).
+    virtual bool supportsRankLocalSolve() const
+    {
+        return false;
+    }
+
     virtual Scalar connectionDensity(const int globalConnIdx,
                                      const int openConnIdx) const = 0;
 

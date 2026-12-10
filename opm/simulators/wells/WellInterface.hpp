@@ -345,6 +345,22 @@ public:
         return false;
     }
 
+    //! \brief Solve this process's part of a distributed well on its own until
+    //! endRankLocalSolve(), e.g. in the NLDD subdomain solves, which are not
+    //! synchronised across processes. The other processes' perforations enter
+    //! linearised around the last assembly over all the well's processes, and
+    //! endRankLocalSolve() returns the well to its state from here, which all its
+    //! processes share. Only for wells with supportsRankLocalSolve().
+    virtual void beginRankLocalSolve(const WellStateType& /*well_state*/)
+    {
+        OPM_THROW(std::logic_error, "Rank-local solve not supported for well " + this->name());
+    }
+
+    virtual void endRankLocalSolve(const Simulator& /*simulator*/, WellStateType& /*well_state*/)
+    {
+        OPM_THROW(std::logic_error, "Rank-local solve not supported for well " + this->name());
+    }
+
     //! \brief Add the connection rates of the cells accepted by cellFilter
     //! as constant sources, i.e. without derivatives.
     template <class CellFilter>

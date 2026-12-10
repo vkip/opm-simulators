@@ -2761,7 +2761,9 @@ namespace Opm
         const bool distributed = this->parallel_well_info_.communication().size() > 1;
         // All processes of the well call this in the same sequence, so the cache state
         // (and thereby the decision whether to broadcast) is the same on all of them.
-        if (distributed && first_perf_cell_cache_.value.has_value()) {
+        // A rank-local solve uses the values of the assemblies over all processes.
+        if ((distributed || this->parallel_well_info_.rankLocal())
+            && first_perf_cell_cache_.value.has_value()) {
             return *first_perf_cell_cache_.value;
         }
 

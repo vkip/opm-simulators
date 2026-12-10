@@ -141,7 +141,25 @@ public:
     //!          extra values, are reduced in a single collective operation.
     //! \param comm Communicator of the processes sharing the well.
     //! \param extra Additional values to sum over the processes (e.g. the energy rate).
+    //! Keeps the other processes' part of the summed terms for addRemoteContributions().
     void sumDistributed(Parallel::Communication comm, std::span<Scalar> extra = {});
+
+    //! \brief Add the other processes' perforation terms, linearised around the last
+    //!        sumDistributed() over several processes: for each perforated segment
+    //!        res += r_rem + D_rem dw_seg and D += D_rem.
+    //! \param dw Change of the well's primary variables since then, segment by segment.
+    void addRemoteContributions(const std::vector<Scalar>& dw);
+
+    bool hasRemoteContributions() const
+    {
+        return !remote_.empty();
+    }
+
+    //! \brief Set the residual to zero.
+    void resetResidual()
+    {
+        resWell_ = 0.0;
+    }
 
     //! \brief Returns a const reference to the residual.
     const BVectorWell& residual() const
@@ -184,6 +202,10 @@ private:
 
     // Buffer for the packed reduction in sumDistributed
     std::vector<Scalar> sum_buffer_;
+
+    // Other processes' part of the summed terms at the last sum over several
+    // processes, packed as in sum_buffer_ (without the extra values)
+    std::vector<Scalar> remote_;
 
     // B x of the current operator application and its non-blocking reduction
     mutable BVectorWell Bx_;

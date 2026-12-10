@@ -393,8 +393,10 @@ namespace Opm
         auto& perf_data = ws.perf_data;
         auto& perf_rates = perf_data.phase_rates;
         // Once for the well: for a distributed well this is a decision of all its processes.
-        const bool allow_cf = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
-        this->assembly_allow_cf_ = allow_cf;
+        if (!this->parallel_well_info_.rankLocal()) {
+            this->assembly_allow_cf_ = this->getAllowCrossFlow() || openCrossFlowAvoidSingularity(simulator);
+        }
+        const bool allow_cf = this->assembly_allow_cf_;
         // A perforation's failure is its rank's alone; the well's ranks fail together
         // before the collectives below.
         std::optional<std::string> perf_failure;
@@ -454,6 +456,19 @@ namespace Opm
 
         // accumulate resWell_ and duneD_ in parallel to get effects of all perforations (might be distributed)
         this->linSys_.sumDistributed(this->parallel_well_info_.communication());
+        if (this->parallel_well_info_.rankLocal()) {
+            if (!this->linSys_.hasRemoteContributions()) {
+                OPM_THROW(std::logic_error, "Rank-local assembly of well " + this->name()
+                          + " without an assembly over all its processes");
+            }
+            std::vector<Scalar> dw(remote_w0_.size());
+            for (std::size_t i = 0; i < dw.size(); ++i) {
+                dw[i] = this->primary_variables_.value(i) - remote_w0_[i];
+            }
+            this->linSys_.addRemoteContributions(dw);
+        } else if (this->parallel_well_info_.communication().size() > 1) {
+            remote_w0_ = this->getPrimaryVars();
+        }
 
         // add vol * dF/dt + Q to the well equations;
         for (int componentIdx = 0; componentIdx < numWellConservationEq; ++componentIdx) {
@@ -2740,6 +2755,31 @@ namespace Opm
             this->primary_variables_.setValue(ii, it[ii]);
         }
         return num_pri_vars;
+    }
+
+
+    template <typename TypeTag>
+    void
+    StandardWell<TypeTag>::
+    beginRankLocalSolve(const WellStateType& well_state)
+    {
+        rank_local_ws_ = well_state.well(this->index_of_well_);
+        rank_local_pv_ = this->getPrimaryVars();
+        this->parallel_well_info_.setRankLocal(true);
+    }
+
+
+    template <typename TypeTag>
+    void
+    StandardWell<TypeTag>::
+    endRankLocalSolve(const Simulator& /*simulator*/, WellStateType& well_state)
+    {
+        this->parallel_well_info_.setRankLocal(false);
+        if (rank_local_ws_) {
+            well_state.well(this->index_of_well_) = *rank_local_ws_;
+            this->primary_variables_.setValues(rank_local_pv_);
+            rank_local_ws_.reset();
+        }
     }
 
 
