@@ -112,6 +112,8 @@ namespace Opm {
 
         this->alternative_well_rate_init_ =
             Parameters::Get<Parameters::AlternativeWellRateInit>();
+        VFPProdProperties<Scalar>::setUnclippedFloDerivative(
+            Parameters::Get<Parameters::VfpUnclippedFloDerivative>());
 
         using SourceDataSpan =
             typename PAvgDynamicSourceData<Scalar>::template SourceDataSpan<Scalar>;

@@ -230,6 +230,9 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Maximum number of status switching (stop<->open) for a well during a time-step.");
     Parameters::Register<Parameters::AlternativeWellRateInit>
         ("Use alternative well rate initialization procedure");
+    Parameters::Register<Parameters::VfpUnclippedFloDerivative>
+        ("Use the unclipped flow derivative of production VFP tables in the well equations "
+         "(a negative d(bhp)/d(flow) is otherwise set to zero)");
     Parameters::Register<Parameters::RegularizationFactorWells<Scalar>>
         ("Regularization factor for wells");
     Parameters::Register<Parameters::MaxSinglePrecisionDays<Scalar>>
