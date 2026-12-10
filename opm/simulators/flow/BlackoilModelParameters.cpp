@@ -127,6 +127,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_backpressure_operability_ = Parameters::Get<Parameters::NetworkBackpressureOperability>();
     network_backpressure_group_aware_ = Parameters::Get<Parameters::NetworkBackpressureGroupAware>();
     network_reopen_flowing_point_ = Parameters::Get<Parameters::NetworkReopenFlowingPoint>();
+    well_test_network_precheck_ = Parameters::Get<Parameters::WellTestNetworkPrecheck>();
     local_domains_ordering_ = domainOrderingMeasureFromString(Parameters::Get<Parameters::LocalDomainsOrderingMeasure>());
     write_partitions_ = Parameters::Get<Parameters::DebugEmitCellPartition>();
 
@@ -311,6 +312,11 @@ void BlackoilModelParameters<Scalar>::registerParameters()
          "its node pressure, test it instead at the node pressure its own flow would give (the "
          "self-consistent point down the branch chain, the rest of the network held fixed); if "
          "it is re-opened, its node starts the time step at that pressure");
+    Parameters::Register<Parameters::WellTestNetworkPrecheck>
+        ("Before the full well test (WTEST) of a producer under a production network, check "
+         "cheaply whether it has a stable operating point at its node pressure (and, with "
+         "--network-backpressure-operability, against its own back-pressure); if not, the "
+         "well is not re-opened without the full test");
     Parameters::Register<Parameters::NonlinearSolver>
         ("Choose nonlinear solver. Valid choices are newton or nldd.");
     Parameters::Register<Parameters::LocalSolveApproach>
