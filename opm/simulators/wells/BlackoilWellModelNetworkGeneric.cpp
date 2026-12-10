@@ -44,6 +44,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -259,7 +260,9 @@ Scalar
 BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
 updatePressures(const int reportStepIdx,
                 const Scalar damping_factor,
-                const Scalar upper_update_bound)
+                const Scalar upper_update_bound,
+                const bool use_secant,
+                const bool secant_for_production)
 {
     OPM_TIMEFUNCTION();
     for (auto& invalid_nodes : this->domain_invalid_nodes_) {
@@ -273,6 +276,59 @@ updatePressures(const int reportStepIdx,
 
     this->syncProductionDomainState_();
     const auto previous_node_pressures = this->domain_node_pressures_;
+
+    const auto secantFor = [use_secant, secant_for_production](const details::NetworkDomain domain)
+    {
+        return use_secant && (secant_for_production || domain != details::NetworkDomain::Production);
+    };
+
+    // Per domain and leaf: the lowest wellhead pressure of the wells that are open,
+    // flowing and not on THP control. The leaf rate does not depend on the node
+    // pressure above it (see NodePressureUpdater::next).
+    std::array<std::map<std::string, Scalar>, details::domainIndex(details::NetworkDomain::Count)> plateau_floor;
+    if (use_secant) {
+        for (const auto& well : well_model_.genericWells()) {
+            const auto domain = details::domainForWell(*well);
+            if (!domain.has_value() || !well->wellEcl().predictionMode() || !secantFor(*domain)) {
+                continue;
+            }
+            const auto& ws = well_model_.wellState()[well->indexOfWell()];
+            const bool on_thp = well->isProducer() ? ws.production_cmode == Well::ProducerCMode::THP
+                                                   : ws.injection_cmode == Well::InjectorCMode::THP;
+            const bool flowing = ws.status == WellStatus::OPEN
+                && std::any_of(ws.surface_rates.begin(), ws.surface_rates.end(),
+                               [](const Scalar q) { return q != Scalar{0}; });
+            if (on_thp || !flowing || ws.thp <= 0.0) {
+                continue;
+            }
+            auto& floors = plateau_floor[details::domainIndex(*domain)];
+            auto [it, inserted] = floors.try_emplace(well->wellEcl().groupName(), ws.thp);
+            if (!inserted) {
+                it->second = std::min(it->second, ws.thp);
+            }
+        }
+        // Over every rank's wells: a node's pressure must come out the same on all of them.
+        for (const auto& network : details::activeNetworks(well_model_.schedule(), reportStepIdx)) {
+            if (!secantFor(network.domain)) {
+                continue;
+            }
+            auto& floors = plateau_floor[details::domainIndex(network.domain)];
+            const auto& names = network.network.get().node_names();
+            std::vector<Scalar> buf(names.size(), std::numeric_limits<Scalar>::max());
+            for (std::size_t n = 0; n < names.size(); ++n) {
+                if (const auto f = floors.find(names[n]); f != floors.end()) {
+                    buf[n] = f->second;
+                }
+            }
+            well_model_.comm().min(buf.data(), static_cast<int>(buf.size()));
+            floors.clear();
+            for (std::size_t n = 0; n < names.size(); ++n) {
+                if (buf[n] < std::numeric_limits<Scalar>::max()) {
+                    floors[names[n]] = buf[n];
+                }
+            }
+        }
+    }
 
     for (const auto& network : details::activeNetworks(well_model_.schedule(), reportStepIdx)) {
         NetworkPressures result;
@@ -305,21 +361,28 @@ updatePressures(const int reportStepIdx,
         auto& domain_pressures = this->nodePressures(network.domain);
         const auto& invalid = this->invalidNodes(network.domain);
         const auto& previous_domain_pressures = previous_node_pressures[details::domainIndex(network.domain)];
+        const bool secant = secantFor(network.domain);
 
         if (!invalid.empty()) {
             // The VFP tables gave no pressure for these nodes (rate/pressure outside what
-            // the tables can deliver). Keep the previous value and report the network as
-            // unbalanced so that the wells get another chance to move into range.
-            network_imbalance = std::max(network_imbalance, upper_update_bound);
+            // the tables can deliver). The damped update keeps the previous value and
+            // reports the network as unbalanced so that the wells get another chance to
+            // move into range; the secant update takes the pressure as too high.
+            if (!secant) {
+                network_imbalance = std::max(network_imbalance, upper_update_bound);
+            }
             if (this->invalid_nodes_report_step_ != reportStepIdx) {
                 this->invalid_nodes_report_step_ = reportStepIdx;
-                OpmLog::warning(fmt::format("Network: no VFP solution for node(s) {} at report step {}; "
-                                            "keeping the previous node pressure(s).",
-                                            fmt::join(invalid, ", "), reportStepIdx + 1));
+                OpmLog::warning(fmt::format("Network: no VFP solution for node(s) {} at report step {}; {}.",
+                                            fmt::join(invalid, ", "), reportStepIdx + 1,
+                                            secant ? "treating them as too high"
+                                                   : "keeping the previous node pressure(s)"));
             }
         }
 
         if (!previous_domain_pressures.empty()) {
+            auto& updaters = this->pressure_updaters_[details::domainIndex(network.domain)];
+            const auto& floors = plateau_floor[details::domainIndex(network.domain)];
             for (auto& [name, new_pressure]: domain_pressures) {
                 if (network.domain == details::NetworkDomain::Production
                     && this->node_pressure_overrides_.count(name) > 0) {
@@ -336,8 +399,23 @@ updatePressures(const int reportStepIdx,
                     continue;
                 }
 
+                // pressure is what the wells were last solved with, new_pressure what
+                // the network gives for the resulting rates.
                 const auto pressure = previous_domain_pressures.at(name);
-                if (invalid.count(name) > 0) {
+                const bool valid = invalid.count(name) == 0;
+                if (secant) {
+                    std::optional<Scalar> floor;
+                    if (const auto f = floors.find(name); f != floors.end()) {
+                        floor = f->second;
+                    }
+                    new_pressure = updaters[name].next(pressure, new_pressure, valid,
+                                                       damping_factor, upper_update_bound, floor);
+                    // The residual is amplified by the well response; judge convergence on
+                    // the remaining pressure uncertainty instead.
+                    network_imbalance = std::max(network_imbalance, updaters[name].error());
+                    continue;
+                }
+                if (!valid) {
                     new_pressure = pressure;
                     continue;
                 }
@@ -348,9 +426,8 @@ updatePressures(const int reportStepIdx,
                 // We dampen the nodal pressure change during one iteration since our nodal pressure calculation
                 // is somewhat explicit. There is a relative dampening factor applied to the update value, and also
                 // the maximum update is limited (to 5 bar by default, can be changed with --network-max-pressure-update-in-bars).
-                const Scalar damped_change = std::min(damping_factor * std::abs(change), upper_update_bound);
-                const Scalar sign = change > 0 ? 1. : -1.;
-                new_pressure = pressure + sign * damped_change;
+                new_pressure = NodePressureUpdater<Scalar>::damped(pressure, change,
+                                                                   damping_factor, upper_update_bound);
             }
             continue;
         }
