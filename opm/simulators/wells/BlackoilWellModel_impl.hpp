@@ -359,6 +359,7 @@ namespace Opm {
 
         this->switched_prod_groups_.clear();
         this->switched_inj_groups_.clear();
+        this->network_.useHoldDyingNodes(param_.network_hold_dying_nodes_);
         this->network_.beginTimeStep();
 
         if (this->wellStructureChangedDynamically_) {

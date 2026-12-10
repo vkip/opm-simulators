@@ -33,6 +33,7 @@
 #include <opm/simulators/wells/network/NetworkNodePressureUpdater.hpp>
 
 #include <array>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <set>
@@ -174,13 +175,32 @@ public:
                            const bool use_secant,
                            const bool secant_for_production);
 
-    /// Forget the secant history; call at the start of every time step.
+    /// Start a time step: forget the secant history, and take the nodes to hold
+    /// under --network-hold-dying-nodes from the last converged one.
     void beginTimeStep()
     {
         for (auto& updaters : pressure_updaters_) {
             updaters.clear();
         }
+        this->hold_.clear();
+        this->hold_logged_.clear();
+        if (!this->hold_dying_nodes_) {
+            return;
+        }
+        const auto prod = details::domainIndex(details::NetworkDomain::Production);
+        const auto& pressures = this->last_valid_domain_node_pressures_[prod];
+        for (const auto& [name, bd] : this->last_valid_domain_branch_data_[prod]) {
+            const auto p = pressures.find(name);
+            const Scalar liquid = std::abs(bd.oil_rate) + std::abs(bd.water_rate);
+            const Scalar gas = std::abs(bd.gas_rate);
+            if (p != pressures.end() && p->second > Scalar{0} && (liquid > Scalar{0} || gas > Scalar{0})) {
+                this->hold_[name] = HoldRef{p->second, liquid, gas};
+            }
+        }
     }
+
+    /// See --network-hold-dying-nodes; takes effect at the next beginTimeStep().
+    void useHoldDyingNodes(const bool on) { hold_dying_nodes_ = on; }
 
     void assignNodeAndBranchValues(std::map<std::string, data::NodeData>& nodevalues,
                                    std::map<std::string, data::BranchData>& branchvalues,
@@ -319,6 +339,16 @@ protected:
     // Per node: state of the bracketing/secant pressure update. Not serialized.
     std::array<std::map<std::string, NodePressureUpdater<Scalar>>,
                details::domainIndex(details::NetworkDomain::Count)> pressure_updaters_;
+    /// --network-hold-dying-nodes: per production node, the pressure to hold
+    /// it at this time step if its flow dies, and the liquid and gas rates it
+    /// had at the last converged time step.
+    struct HoldRef { Scalar pressure; Scalar liquid; Scalar gas; };
+    bool hold_dying_nodes_ = false;
+    std::map<std::string, HoldRef> hold_;
+    std::set<std::string> hold_logged_;
+    /// Holds \p name at its HoldRef pressure if its flow has died and
+    /// \p computed_pressure is above it; true if it did.
+    bool holdDyingNode_(const std::string& name, Scalar& computed_pressure, int reportStepIdx);
     // Valid network pressures for output and initialization for safe restart after failed iterations
     std::map<std::string, Scalar> last_valid_node_pressures_;
     // Valid network branch pressure drops and flow rates for output (outlet branch for production network, inlet branch for injection network) for safe restart after failed iterations

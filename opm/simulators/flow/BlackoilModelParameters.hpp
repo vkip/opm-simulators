@@ -160,6 +160,7 @@ struct NetworkPressureUpdateDampingFactor { static constexpr Scalar value = 0.1;
 template<class Scalar>
 struct NetworkMaxPressureUpdateInBars { static constexpr Scalar value = 5.0; };
 struct NetworkPressureUpdateSecant { static constexpr auto value = "none"; };
+struct NetworkHoldDyingNodes { static constexpr bool value = false; };
 // Reservoir coupling: when false (default) the master exchanges node pressures
 // and slave rates with the slaves once per master inner network sub-iteration
 // (tight coupling).  When true, the exchange happens only once per master outer network
@@ -364,6 +365,10 @@ public:
     /// Which networks use the bracketing/secant node-pressure update in the inner network
     /// iterations instead of the damped one: "none", "injection" or "all"
     std::string network_pressure_update_secant_;
+
+    /// Keep a node whose flow dies within a time step at its last converged
+    /// pressure for the rest of that step.
+    bool network_hold_dying_nodes_;
 
     /// Reservoir coupling: use loose (per-outer-iteration) master/slave network
     /// coupling instead of the default tight (per-sub-iteration) coupling.

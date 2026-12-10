@@ -123,6 +123,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
         throw std::invalid_argument("Invalid value '" + network_pressure_update_secant_
                                     + "' for --network-pressure-update-secant; expected none, injection or all");
     }
+    network_hold_dying_nodes_ = Parameters::Get<Parameters::NetworkHoldDyingNodes>();
     local_domains_ordering_ = domainOrderingMeasureFromString(Parameters::Get<Parameters::LocalDomainsOrderingMeasure>());
     write_partitions_ = Parameters::Get<Parameters::DebugEmitCellPartition>();
 
@@ -289,6 +290,10 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::NetworkPressureUpdateSecant>
         ("Networks whose node pressures use the bracketing/secant update in the inner network "
          "iterations instead of the damped update: none, injection or all");
+    Parameters::Register<Parameters::NetworkHoldDyingNodes>
+        ("Keep a production network node whose flow stops within a time step (all its wells "
+         "stopped) at its pressure from the last converged time step for the rest of that step, "
+         "instead of the pressure of its branch at zero flow, so its wells can come back");
     Parameters::Register<Parameters::NonlinearSolver>
         ("Choose nonlinear solver. Valid choices are newton or nldd.");
     Parameters::Register<Parameters::LocalSolveApproach>

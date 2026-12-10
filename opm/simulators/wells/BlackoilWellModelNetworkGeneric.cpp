@@ -36,6 +36,7 @@
 #include <opm/simulators/wells/VFPProperties.hpp>
 
 #include <opm/input/eclipse/Schedule/VFPInjTable.hpp>
+#include <opm/input/eclipse/Units/Units.hpp>
 
 #include <opm/common/OpmLog/OpmLog.hpp>
 
@@ -392,6 +393,13 @@ updatePressures(const int reportStepIdx,
                     // what is computed from it before this update is not stale.
                     continue;
                 }
+                if (network.domain == details::NetworkDomain::Production
+                    && this->holdDyingNode_(name, new_pressure, reportStepIdx)) {
+                    // Not part of the imbalance: its wells either come back at
+                    // the held pressure or stay stopped for the rest of the step.
+                    this->invalidNodes(network.domain).erase(name);
+                    continue;
+                }
                 if (previous_domain_pressures.count(name) <= 0) {
                     if (std::abs(new_pressure) > network_imbalance) {
                         network_imbalance = std::abs(new_pressure);
@@ -673,6 +681,38 @@ imposeWellThpLimit(WellInterfaceGeneric<Scalar,IndexTraits>& well, const Scalar 
 {
     well.setDynamicThpLimit(limit);
     well_model_.wellState().well(well.indexOfWell()).network_thp_limit = limit;
+}
+
+template<typename Scalar, typename IndexTraits>
+bool BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+holdDyingNode_(const std::string& name, Scalar& computed_pressure, const int reportStepIdx)
+{
+    const auto h = this->hold_.find(name);
+    if (h == this->hold_.end() || !(computed_pressure > h->second.pressure)) {
+        return false;
+    }
+    Scalar liquid = 0.0, gas = 0.0;
+    const auto& branches = this->branchData(details::NetworkDomain::Production);
+    if (const auto b = branches.find(name); b != branches.end()) {
+        liquid = std::abs(b->second.oil_rate) + std::abs(b->second.water_rate);
+        gas = std::abs(b->second.gas_rate);
+    }
+    // Lift gas a node adds can outlast its wells' liquid; judge oil nodes on liquid.
+    constexpr Scalar dead = 0.01;
+    const bool dying = h->second.liquid > Scalar{0} ? liquid <= dead * h->second.liquid
+                                                    : gas <= dead * h->second.gas;
+    if (!dying) {
+        return false;
+    }
+    if (this->hold_logged_.insert(name).second) {
+        OpmLog::debug(fmt::format("Network: holding node {} at {:.3f} bar for the rest of the time step "
+                                  "at report step {}: its flow stopped, and at zero flow its branch "
+                                  "gives {:.3f} bar",
+                                  name, h->second.pressure / unit::barsa, reportStepIdx,
+                                  computed_pressure / unit::barsa));
+    }
+    computed_pressure = h->second.pressure;
+    return true;
 }
 
 template <typename Scalar, typename IndexTraits>
