@@ -359,6 +359,10 @@ public:
         return *comm_;
     }
 
+    //! \brief With --allow-distributed-wells=true, set the defaults of the well
+    //! weights in the load balancing to the tested values. Call after parsing.
+    static void applyDistributedWellDefaults();
+
     // Private to avoid pulling schedule in header.
     // Static state is not serialized, only use for restart.
     template<class Serializer>
