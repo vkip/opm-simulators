@@ -1013,6 +1013,53 @@ holdDyingNode_(const std::string& name, Scalar& computed_pressure, const int rep
     return true;
 }
 
+template<typename Scalar, typename IndexTraits>
+void BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+seedNodePressures(const int reportStepIdx,
+                  const std::vector<std::tuple<std::string, Scalar, Scalar, Scalar>>& local)
+{
+    const auto& network = well_model_.schedule()[reportStepIdx].network();
+    if (!network.active()) {
+        return;
+    }
+    const auto names = network.node_names();
+    const std::size_t n = names.size();
+    constexpr Scalar none = std::numeric_limits<Scalar>::max();
+    std::vector<Scalar> thp(n, none), liquid(n, Scalar{0}), gas(n, Scalar{0});
+    for (const auto& [node, p, l, g] : local) {
+        const auto it = std::find(names.begin(), names.end(), node);
+        if (it == names.end()) {
+            continue;
+        }
+        const auto i = static_cast<std::size_t>(std::distance(names.begin(), it));
+        thp[i] = std::min(thp[i], p);
+        liquid[i] = std::max(liquid[i], l);
+        gas[i] = std::max(gas[i], g);
+    }
+    const auto& comm = well_model_.comm();
+    comm.min(thp.data(), n);
+    comm.max(liquid.data(), n);
+    comm.max(gas.data(), n);
+
+    auto& pressures = this->nodePressures(details::NetworkDomain::Production);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!(thp[i] < none)) {
+            continue;
+        }
+        const auto it = pressures.find(names[i]);
+        if (it != pressures.end() && thp[i] < it->second) {
+            OpmLog::debug(fmt::format("Network: node {} starts the time step at {:.3f} bar, where the "
+                                      "flow of the wells re-opened there puts it (was {:.3f} bar)",
+                                      names[i], thp[i] / unit::barsa, it->second / unit::barsa));
+            it->second = thp[i];
+        }
+        if (this->hold_dying_nodes_) {
+            this->hold_.insert_or_assign(names[i], HoldRef{thp[i], liquid[i], gas[i]});
+        }
+    }
+    this->syncLegacyProductionState_();
+}
+
 template <typename Scalar, typename IndexTraits>
 typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::NetworkPressures
 BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::

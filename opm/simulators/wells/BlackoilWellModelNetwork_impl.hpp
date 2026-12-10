@@ -139,7 +139,8 @@ update(const bool mandatory_network_balance,
     const auto& comm = well_model_.simulator().vanguard().grid().comm();
 
     const bool backpressure = well_model_.param().network_backpressure_operability_;
-    this->useBackpressure(backpressure, well_model_.param().network_backpressure_group_aware_);
+    this->useBackpressure(backpressure || well_model_.param().network_reopen_flowing_point_,
+                          well_model_.param().network_backpressure_group_aware_);
     if (backpressure) {
         // Let each producer under the production network see what its own rate
         // does to its node pressure, for its operability checks.

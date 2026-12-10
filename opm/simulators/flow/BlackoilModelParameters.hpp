@@ -163,6 +163,7 @@ struct NetworkPressureUpdateSecant { static constexpr auto value = "none"; };
 struct NetworkHoldDyingNodes { static constexpr bool value = false; };
 struct NetworkBackpressureOperability { static constexpr bool value = false; };
 struct NetworkBackpressureGroupAware { static constexpr bool value = false; };
+struct NetworkReopenFlowingPoint { static constexpr bool value = false; };
 // Reservoir coupling: when false (default) the master exchanges node pressures
 // and slave rates with the slaves once per master inner network sub-iteration
 // (tight coupling).  When true, the exchange happens only once per master outer network
@@ -379,6 +380,10 @@ public:
     /// In that back-pressure, the other group-controlled wells of the well's
     /// controlling group give way.
     bool network_backpressure_group_aware_;
+
+    /// Test a producer whose node pressure leaves it no stable point at the
+    /// node pressure its own flow would give, and start its node there.
+    bool network_reopen_flowing_point_;
 
     /// Reservoir coupling: use loose (per-outer-iteration) master/slave network
     /// coupling instead of the default tight (per-sub-iteration) coupling.

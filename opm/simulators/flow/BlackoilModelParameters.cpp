@@ -126,6 +126,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_hold_dying_nodes_ = Parameters::Get<Parameters::NetworkHoldDyingNodes>();
     network_backpressure_operability_ = Parameters::Get<Parameters::NetworkBackpressureOperability>();
     network_backpressure_group_aware_ = Parameters::Get<Parameters::NetworkBackpressureGroupAware>();
+    network_reopen_flowing_point_ = Parameters::Get<Parameters::NetworkReopenFlowingPoint>();
     local_domains_ordering_ = domainOrderingMeasureFromString(Parameters::Get<Parameters::LocalDomainsOrderingMeasure>());
     write_partitions_ = Parameters::Get<Parameters::DebugEmitCellPartition>();
 
@@ -305,6 +306,11 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("In the back-pressure of a producer's own rate (--network-backpressure-operability), "
          "let the other group-controlled wells of its controlling group give up what it adds "
          "in the phase of the group's rate target");
+    Parameters::Register<Parameters::NetworkReopenFlowingPoint>
+        ("When a stopped producer under a production network has no stable operating point at "
+         "its node pressure, test it instead at the node pressure its own flow would give (the "
+         "self-consistent point down the branch chain, the rest of the network held fixed); if "
+         "it is re-opened, its node starts the time step at that pressure");
     Parameters::Register<Parameters::NonlinearSolver>
         ("Choose nonlinear solver. Valid choices are newton or nldd.");
     Parameters::Register<Parameters::LocalSolveApproach>

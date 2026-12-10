@@ -38,6 +38,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace Opm {
@@ -202,6 +203,13 @@ public:
 
     /// See --network-hold-dying-nodes; takes effect at the next beginTimeStep().
     void useHoldDyingNodes(const bool on) { hold_dying_nodes_ = on; }
+
+    /// --network-reopen-flowing-point: start each production node in \p local
+    /// (node, THP, liquid and gas rate of the wells re-opened there) at the
+    /// lowest THP a well was re-opened at, where it is below the node's
+    /// pressure, and hold it there under --network-hold-dying-nodes. Collective.
+    void seedNodePressures(int reportStepIdx,
+                           const std::vector<std::tuple<std::string, Scalar, Scalar, Scalar>>& local);
 
     /// Keep what wellBackpressureThp() needs at each pressure update; with
     /// \p group_aware, see --network-backpressure-group-aware.

@@ -127,6 +127,8 @@ public:
     using NetworkThpFunction = std::function<std::optional<Scalar>(const std::vector<Scalar>&)>;
     void setNetworkThpFunction(NetworkThpFunction f) { network_thp_function_ = std::move(f); }
     bool hasNetworkThpFunction() const { return static_cast<bool>(network_thp_function_); }
+    /// The node pressure the well was re-opened at by --network-reopen-flowing-point.
+    std::optional<Scalar> flowingReopenThp() const { return flowing_reopen_thp_; }
     std::optional<Scalar> getDynamicThpLimit() const;
     void setDynamicThpLimit(const std::optional<Scalar> thp_limit);
     void updatePerforatedCell(std::vector<bool>& is_cell_perforated);
@@ -576,6 +578,7 @@ protected:
     Scalar wsolvent_;
     std::optional<Scalar> dynamic_thp_limit_;
     NetworkThpFunction network_thp_function_;
+    std::optional<Scalar> flowing_reopen_thp_;
 
     // recording the multiplier calculate from the keyword WINJMULT during the time step
     mutable std::vector<Scalar> inj_multiplier_;

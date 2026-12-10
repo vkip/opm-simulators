@@ -552,6 +552,15 @@ protected:
                                 const SummaryState& summary_state,
                                 WellStateType& well_state);
 
+    /// For a producer with no stable point at its node pressure: the THP below
+    /// it at which the node pressure its own stable rate gives down the branch
+    /// chain equals the THP -- the flowing equilibrium a node whose flow has
+    /// stopped can return to. nullopt where there is none. Restores the THP limit.
+    std::optional<Scalar> flowingNetworkThp(const Simulator& simulator,
+                                            const GroupStateHelperType& groupStateHelper,
+                                            const SummaryState& summary_state,
+                                            WellStateType& well_state);
+
     bool solveWellWithBhp(const Simulator& simulator,
                           const double dt,
                           const Scalar bhp,

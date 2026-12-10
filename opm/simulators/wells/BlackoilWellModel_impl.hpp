@@ -64,6 +64,7 @@
 #include <cstddef>
 #include <iomanip>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 #include <fmt/format.h>
@@ -632,6 +633,9 @@ namespace Opm {
                                             const double simulationTime,
                                             DeferredLogger& deferred_logger)
     {
+        // --network-reopen-flowing-point: per well re-opened below its node
+        // pressure, its node, that THP and its network-weighted liquid and gas.
+        std::vector<std::tuple<std::string, Scalar, Scalar, Scalar>> seeds;
         for (const std::string& well_name : this->getWellsForTesting(timeStepIdx, simulationTime)) {
             const Well& wellEcl = this->schedule().getWell(well_name, timeStepIdx);
             if (wellEcl.getStatus() == Well::Status::SHUT)
@@ -664,7 +668,8 @@ namespace Opm {
             const auto& prod_network = this->schedule()[timeStepIdx].network();
             const bool under_network = well->isProducer() && prod_network.active()
                 && prod_network.has_node(wellEcl.groupName());
-            if (param_.network_backpressure_operability_ && under_network) {
+            if ((param_.network_backpressure_operability_ || param_.network_reopen_flowing_point_)
+                && under_network) {
                 well->setNetworkThpFunction([this, well_name](const std::vector<Scalar>& rates) {
                     return this->network_.wellBackpressureThp(well_name, rates);
                 });
@@ -687,8 +692,24 @@ namespace Opm {
                                            "Exception message: {}"), wellEcl.name(), e.what());
                 deferred_logger.warning("WELL_TESTING_FAILED", msg);
             }
+            if (const auto thp = well->flowingReopenThp();
+                thp.has_value() && !this->wellTestState().well_is_closed(well_name)) {
+                const auto& ws = this->wellState().well(well_name);
+                const auto& pu = this->phaseUsage();
+                auto rate = [&](const int canonical) {
+                    const int a = pu.canonicalToActivePhaseIdx(canonical);
+                    return a >= 0 ? std::max(-ws.surface_rates[a], Scalar{0}) : Scalar{0};
+                };
+                const Scalar eff = wellEcl.getEfficiencyFactor(/*network=*/true);
+                seeds.emplace_back(wellEcl.groupName(), *thp,
+                                   eff * (rate(IndexTraits::oilPhaseIdx) + rate(IndexTraits::waterPhaseIdx)),
+                                   eff * rate(IndexTraits::gasPhaseIdx));
+            }
             // The tested well is a temporary; keep its solve statistics.
             addSolveStats(*well);
+        }
+        if (param_.network_reopen_flowing_point_) {
+            this->network_.seedNodePressures(timeStepIdx, seeds);
         }
     }
 
