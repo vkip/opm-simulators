@@ -661,6 +661,14 @@ namespace Opm {
             }
 
             this->network_.initializeWell(*well);
+            const auto& prod_network = this->schedule()[timeStepIdx].network();
+            const bool under_network = well->isProducer() && prod_network.active()
+                && prod_network.has_node(wellEcl.groupName());
+            if (param_.network_backpressure_operability_ && under_network) {
+                well->setNetworkThpFunction([this, well_name](const std::vector<Scalar>& rates) {
+                    return this->network_.wellBackpressureThp(well_name, rates);
+                });
+            }
 
             try {
                 using GLiftEclWells = typename GasLiftGroupInfo<Scalar, IndexTraits>::GLiftEclWells;

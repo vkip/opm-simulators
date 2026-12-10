@@ -161,6 +161,8 @@ template<class Scalar>
 struct NetworkMaxPressureUpdateInBars { static constexpr Scalar value = 5.0; };
 struct NetworkPressureUpdateSecant { static constexpr auto value = "none"; };
 struct NetworkHoldDyingNodes { static constexpr bool value = false; };
+struct NetworkBackpressureOperability { static constexpr bool value = false; };
+struct NetworkBackpressureGroupAware { static constexpr bool value = false; };
 // Reservoir coupling: when false (default) the master exchanges node pressures
 // and slave rates with the slaves once per master inner network sub-iteration
 // (tight coupling).  When true, the exchange happens only once per master outer network
@@ -369,6 +371,14 @@ public:
     /// Keep a node whose flow dies within a time step at its last converged
     /// pressure for the rest of that step.
     bool network_hold_dying_nodes_;
+
+    /// Check a producer's re-opening against the back-pressure its own rate
+    /// puts on its network node.
+    bool network_backpressure_operability_;
+
+    /// In that back-pressure, the other group-controlled wells of the well's
+    /// controlling group give way.
+    bool network_backpressure_group_aware_;
 
     /// Reservoir coupling: use loose (per-outer-iteration) master/slave network
     /// coupling instead of the default tight (per-sub-iteration) coupling.

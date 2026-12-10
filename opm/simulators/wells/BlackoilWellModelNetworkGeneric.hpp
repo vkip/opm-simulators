@@ -38,6 +38,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace Opm {
     class Schedule;
@@ -202,6 +203,25 @@ public:
     /// See --network-hold-dying-nodes; takes effect at the next beginTimeStep().
     void useHoldDyingNodes(const bool on) { hold_dying_nodes_ = on; }
 
+    /// Keep what wellBackpressureThp() needs at each pressure update; with
+    /// \p group_aware, see --network-backpressure-group-aware.
+    void useBackpressure(const bool on, const bool group_aware)
+    {
+        backpressure_on_ = on;
+        backpressure_group_aware_ = group_aware;
+    }
+
+    /// The THP of a producer's network node if the producer's rates were
+    /// \p surface_rates (opm's signed active-phase rates) and everything
+    /// else in the production network stayed as in the last pressure update:
+    /// the stored node pressure plus the change in the leaf pressure, computed
+    /// down the branch chain from the uppermost fixed-pressure node, that this
+    /// well's rate change alone causes. nullopt where it cannot be evaluated (no
+    /// pressure update yet, an autochoke or invalid node on the chain, a missing
+    /// branch).
+    std::optional<Scalar> wellBackpressureThp(const std::string& well,
+                                              const std::vector<Scalar>& surface_rates) const;
+
     void assignNodeAndBranchValues(std::map<std::string, data::NodeData>& nodevalues,
                                    std::map<std::string, data::BranchData>& branchvalues,
                                    std::map<std::string, data::BranchData>& converged_branchvalues,
@@ -349,6 +369,30 @@ protected:
     /// Holds \p name at its HoldRef pressure if its flow has died and
     /// \p computed_pressure is above it; true if it did.
     bool holdDyingNode_(const std::string& name, Scalar& computed_pressure, int reportStepIdx);
+
+    /// Producers' network-weighted rates (water, oil, gas; production
+    /// positive) and leaf node at the last production pressure update: the
+    /// rates the branch data were computed with.
+    struct BackpressureRef { std::string node; Scalar efficiency; std::array<Scalar, 3> rates; bool grup = false; };
+    bool backpressure_on_ = false;
+    bool backpressure_group_aware_ = false;
+    std::map<std::string, BackpressureRef> backpressure_ref_;
+    int backpressure_step_ = -1;
+    /// Counts production pressure updates; caches carry the one they belong to.
+    int pressure_update_ = 0;
+    /// What the other group-controlled wells of a well's controlling group
+    /// would give up to keep the group's target: per network node, the
+    /// water/oil/gas rates of those under it, and their total in the target's mode.
+    struct GroupCompensation {
+        int update = -1;
+        std::array<Scalar, 3> mode{};
+        Scalar total = 0.0;
+        std::map<std::string, std::array<Scalar, 3>> under;
+    };
+    const GroupCompensation& groupCompensation_(const std::string& well) const;
+    mutable std::map<std::string, GroupCompensation> group_compensation_;
+    /// Fills backpressure_ref_ from the current well state. Collective with group_aware.
+    void updateBackpressureReference_(int reportStepIdx);
     // Valid network pressures for output and initialization for safe restart after failed iterations
     std::map<std::string, Scalar> last_valid_node_pressures_;
     // Valid network branch pressure drops and flow rates for output (outlet branch for production network, inlet branch for injection network) for safe restart after failed iterations
