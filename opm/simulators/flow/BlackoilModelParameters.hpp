@@ -154,17 +154,17 @@ struct CheckGroupConstraintsInnerWellIterations { static constexpr bool value = 
 // Network solver parameters
 struct NetworkMaxStrictOuterIterations { static constexpr int value = 10; };
 struct NetworkMaxOuterIterations { static constexpr int value = 3; };
-struct NetworkMaxSubIterations { static constexpr int value = 100; };
+struct NetworkMaxSubIterations { static constexpr int value = 30; };
 template<class Scalar>
 struct NetworkPressureUpdateDampingFactor { static constexpr Scalar value = 0.1; };
 template<class Scalar>
 struct NetworkMaxPressureUpdateInBars { static constexpr Scalar value = 5.0; };
-struct NetworkPressureUpdateSecant { static constexpr auto value = "none"; };
-struct NetworkHoldDyingNodes { static constexpr bool value = false; };
-struct NetworkBackpressureOperability { static constexpr bool value = false; };
-struct NetworkBackpressureGroupAware { static constexpr bool value = false; };
-struct NetworkReopenFlowingPoint { static constexpr bool value = false; };
-struct WellTestNetworkPrecheck { static constexpr bool value = false; };
+struct NetworkPressureUpdateSecant { static constexpr auto value = "all"; };
+struct NetworkHoldDyingNodes { static constexpr bool value = true; };
+struct NetworkBackpressureOperability { static constexpr bool value = true; };
+struct NetworkBackpressureGroupAware { static constexpr bool value = true; };
+struct NetworkReopenFlowingPoint { static constexpr bool value = true; };
+struct WellTestNetworkPrecheck { static constexpr bool value = true; };
 // Reservoir coupling: when false (default) the master exchanges node pressures
 // and slave rates with the slaves once per master inner network sub-iteration
 // (tight coupling).  When true, the exchange happens only once per master outer network
