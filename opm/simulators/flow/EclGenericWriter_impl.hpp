@@ -1166,12 +1166,10 @@ evalSummary(const int                                            reportStepNum,
     if (collectOnIORank_.isParallel()) {
         PrePostTimings::Scope scope(PrePostTimings::SumEvalBcast);
         Parallel::MemBcastSerializer ser(grid_.comm());
-        // Only the I/O rank writes restart files, which are what needs the
-        // connection and segment values unless a UDQ or an action uses them.
-        if (this->lazyRestartSummaryVectors_ && collectOnIORank_.isIORank()
-            && !this->eclIO_->summary().udqOrActionUsesConnectionOrSegmentValues())
-        {
-            auto sent = summaryState.withoutConnectionAndSegmentValues();
+        // Only the I/O rank writes restart files and reports, which are
+        // what needs the restart-only values.
+        if (this->lazyRestartSummaryVectors_ && collectOnIORank_.isIORank()) {
+            auto sent = this->eclIO_->summary().withoutRestartOnlyValues(summaryState);
             ser.append(sent);
         }
         else {
