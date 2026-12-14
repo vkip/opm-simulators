@@ -225,6 +225,7 @@ update(const bool mandatory_network_balance,
         this->setGroupSwitchTolerance(well_model_.param().group_switch_tolerance_);
         this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
         this->useGasLiftNetworkOptimizer(well_model_.param().gaslift_network_optimizer_);
+        this->useGasLiftNetworkCoupling(well_model_.param().gaslift_network_coupling_);
         this->useBackpressureGroupAware(well_model_.param().network_backpressure_group_aware_);
         // Every rank solves the same system; one writes it.
         this->dumpNetworkFailuresTo(well_model_.comm().rank() == 0

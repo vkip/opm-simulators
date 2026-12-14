@@ -353,6 +353,9 @@ public:
     /// See --gas-lift-network-optimizer.
     void useGasLiftNetworkOptimizer(const bool on) { gaslift_network_optimizer_ = on; }
     bool gasLiftNetworkOptimizer() const { return gaslift_network_optimizer_; }
+    /// See --gas-lift-network-coupling.
+    void useGasLiftNetworkCoupling(const bool on) { gaslift_network_coupling_ = on; }
+    bool gasLiftNetworkCoupling() const { return gaslift_network_coupling_; }
 
     /// The lift gas the network optimiser gives each optimised well of the
     /// trees the last pressure update solved, and the well's potential
@@ -373,6 +376,17 @@ public:
     /// or the trial does not converge.
     std::optional<std::array<Scalar, 4>>
     gasLiftTrial(const std::string& well, const Scalar alq) const;
+
+    /// --gas-lift-network-coupling: the change of the production of the
+    /// well's tree through the node pressures when the well's lift gas goes
+    /// from alq to new_alq and its own rates change by own_change (the well
+    /// model's answer at fixed thp), from one linearisation of the last solve:
+    /// the other wells' change, and the well's own at its changed node
+    /// pressure. Water, oil, gas, SI and production positive, divided by the
+    /// well's efficiency; nullopt if no current solve holds the well.
+    std::optional<std::array<Scalar, 3>>
+    gasLiftCoupling(const std::string& well, Scalar alq, Scalar new_alq,
+                    const std::array<Scalar, 3>& own_change) const;
 
     /// Write each network system that fails to converge, for replay in
     /// tests/test_networksolve.cpp. Empty disables it.
@@ -549,6 +563,17 @@ protected:
         std::vector<typename NetworkSolve::ProductionSystem<Scalar>::Well> idle_glo;
     };
     mutable std::map<std::string, SolvedTree> last_production_solve_;
+    /// --gas-lift-network-coupling, per tree root: the solve it linearises
+    /// (system and update), its Jacobian, and per well the adjoints of the
+    /// coupling with that well's rates prescribed (per phase; empty if singular).
+    struct CouplingCache {
+        const void* solve = nullptr;
+        int update = -1;
+        std::shared_ptr<NetworkSolve::ProductionSystem<Scalar>> system;
+        std::optional<NetworkSolve::DenseMatrix<Scalar>> jacobian;
+        std::map<int, std::array<std::vector<Scalar>, 3>> lambda;
+    };
+    mutable std::map<std::string, CouplingCache> coupling_cache_;
     /// The change of \p leaf's pressure when \p delta (network-weighted, by
     /// IndexTraits phase) is added there, from the last solved tree holding it:
     /// group rows, pools and the other wells' tubing respond. nullopt where no
@@ -613,6 +638,11 @@ public:
 protected:
     bool gaslift_network_response_ = false;
     bool gaslift_network_optimizer_ = false;
+    bool gaslift_network_coupling_ = false;
+    /// Trees with optimised wells are solved, the wells free, for one of the
+    /// network gas lift options.
+    bool gasLiftOnNetwork_() const
+    { return gaslift_network_response_ || gaslift_network_optimizer_ || gaslift_network_coupling_; }
     bool backpressure_group_aware_ = false;
     std::string network_dump_prefix_;
     mutable int network_dumps_written_ = 0;

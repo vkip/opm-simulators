@@ -193,6 +193,7 @@ struct NetworkComplementarity { static constexpr bool value = false; };
 struct NetworkCountReopens { static constexpr bool value = false; };
 struct GasLiftNetworkResponse { static constexpr bool value = false; };
 struct GasLiftNetworkOptimizer { static constexpr bool value = false; };
+struct GasLiftNetworkCoupling { static constexpr bool value = false; };
 struct NetworkDumpFailures { static constexpr auto value = ""; };
 // Reservoir coupling: when false (default) the master exchanges node pressures
 // and slave rates with the slaves once per master inner network sub-iteration
@@ -493,6 +494,7 @@ public:
     bool network_count_reopens_ = false;
     bool gaslift_network_response_ = false;
     bool gaslift_network_optimizer_ = false;
+    bool gaslift_network_coupling_ = false;
 
     /// Reservoir coupling: use loose (per-outer-iteration) master/slave network
     /// coupling instead of the default tight (per-sub-iteration) coupling.

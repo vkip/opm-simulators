@@ -25,6 +25,7 @@
 #include <opm/simulators/wells/GasLiftGroupInfo.hpp>
 #include <opm/simulators/wells/GasLiftCommon.hpp>
 
+#include <array>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -330,6 +331,20 @@ protected:
     /// well solve at the well's fixed thp; the typed class can answer from
     /// the network instead.
     virtual std::optional<RatesAndBhp> computeWellRatesWithALQ_(Scalar alq, Scalar bhp) const;
+
+    /// --gas-lift-network-coupling: the change of the tree's production
+    /// through the node pressures when the lift gas goes from alq to new_alq
+    /// and the well's own rates change by own_change (water, oil, gas, in the
+    /// well's own rates).
+    virtual std::optional<std::array<Scalar, 3>>
+    networkCoupling_(Scalar /*alq*/, Scalar /*new_alq*/, const std::array<Scalar, 3>& /*own_change*/) const
+    { return std::nullopt; }
+
+    /// The oil and gas networkCoupling_() adds to a gradient from (alq, rates)
+    /// to (new_alq, new_rates); zero without it.
+    template<class Rates, class NewRates>
+    std::array<Scalar, 2> couplingChange_(Scalar alq, const Rates& rates,
+                                          Scalar new_alq, const NewRates& new_rates) const;
 
     void debugCheckNegativeGradient_(Scalar grad, Scalar alq, Scalar new_alq,
                                      Scalar oil_rate, Scalar new_oil_rate,

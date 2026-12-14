@@ -134,6 +134,18 @@ computeWellRatesWithALQ_(Scalar alq, Scalar bhp) const
 }
 
 template<typename TypeTag>
+std::optional<std::array<typename GasLiftSingleWell<TypeTag>::Scalar, 3>>
+GasLiftSingleWell<TypeTag>::
+networkCoupling_(Scalar alq, Scalar new_alq, const std::array<Scalar, 3>& own_change) const
+{
+    const auto& network = this->simulator_.problem().wellModel().network();
+    if (!network.gasLiftNetworkCoupling()) {
+        return std::nullopt;
+    }
+    return network.gasLiftCoupling(this->well_.name(), alq, new_alq, own_change);
+}
+
+template<typename TypeTag>
 typename GasLiftSingleWell<TypeTag>::RatesAndBhp
 GasLiftSingleWell<TypeTag>::
 computeWellRates_(Scalar bhp, bool bhp_is_limited, bool debug_output ) const

@@ -129,7 +129,10 @@ calcIncOrDecGradient(const GasLiftWellState<Scalar>& state,
         if (!increase && new_rates.oil < 0) {
             return std::nullopt;
         }
-        auto grad = calcEcoGradient_(state.oilRate(), new_rates.oil, state.gasRate(), new_rates.gas, increase);
+        struct { Scalar water, oil, gas; } const before{state.waterRate(), state.oilRate(), state.gasRate()};
+        const auto coupling = couplingChange_(state.alq(), before, new_alq, new_rates);
+        auto grad = calcEcoGradient_(state.oilRate(), new_rates.oil + coupling[0], state.gasRate(),
+                                     new_rates.gas + coupling[1], increase);
         return GradInfo(grad,
                         new_rates.oil,
                         rates.oil,
@@ -485,6 +488,25 @@ computeWellRatesWithALQ_(Scalar alq, Scalar bhp) const
         rates = computeWellRates_(bhp_new, bhp_is_limited);
     }
     return rates;
+}
+
+template<typename Scalar, typename IndexTraits>
+template<class Rates, class NewRates>
+std::array<Scalar, 2>
+GasLiftSingleWellGeneric<Scalar, IndexTraits>::
+couplingChange_(Scalar alq, const Rates& rates, Scalar new_alq, const NewRates& new_rates) const
+{
+    const std::array<Scalar, 3> own{new_rates.water - rates.water, new_rates.oil - rates.oil,
+                                    new_rates.gas - rates.gas};
+    const auto coupling = networkCoupling_(alq, new_alq, own);
+    if (!coupling) {
+        return {Scalar{0}, Scalar{0}};
+    }
+    if (this->debug) {
+        displayDebugMessage_(fmt::format("network coupling from ALQ {} to {}: oil {}, gas {}",
+                                         alq, new_alq, (*coupling)[1], (*coupling)[2]));
+    }
+    return {(*coupling)[1], (*coupling)[2]};
 }
 
 template<typename Scalar, typename IndexTraits>
@@ -1245,6 +1267,7 @@ runOptimizeLoop_(bool increase)
             break;
         if (state.checkAlqOutsideLimits(temp_alq, new_rates.oil))
             break;
+        const Scalar prev_alq = temp_alq;
         std::optional<Scalar> alq_opt;
         std::tie(alq_opt, alq_is_limited) = state.addOrSubtractAlqIncrement(temp_alq);
         if (!alq_opt)
@@ -1278,7 +1301,9 @@ runOptimizeLoop_(bool increase)
                     }
                 }
         */
-        auto gradient = state.calcEcoGradient(rates->oil, temp_rates->oil, rates->gas, temp_rates->gas);
+        auto coupling = couplingChange_(prev_alq, *rates, temp_alq, *temp_rates);
+        auto gradient = state.calcEcoGradient(rates->oil, temp_rates->oil + coupling[0],
+                                              rates->gas, temp_rates->gas + coupling[1]);
         if (this->debug)
             debugCheckNegativeGradient_(gradient,
                                         cur_alq,

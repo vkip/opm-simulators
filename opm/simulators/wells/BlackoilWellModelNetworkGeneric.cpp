@@ -734,7 +734,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         // schedule (GASLIFT-13/14), so until that coupling is understood the
         // network is handed back.
         const bool under_glo = schedule[reportStepIdx].glo().has_well(name);
-        if (under_glo && !this->gaslift_network_response_ && !this->gaslift_network_optimizer_) {
+        if (under_glo && !this->gasLiftOnNetwork_()) {
             return giveUp(fmt::format("{} is under gas lift optimisation", name));
         }
         const auto controls = well.productionControls(summary_state);
@@ -884,7 +884,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             const Scalar* e = &shared[i++ * kEntries];
             if (e[0] <= Scalar{0}) { return false; }
             return (c.node_is_choke && this->network_autochoke_)
-                || (c.under_glo && (this->gaslift_network_response_ || this->gaslift_network_optimizer_))
+                || (c.under_glo && this->gasLiftOnNetwork_())
                 || (e[9] > Scalar{0} && use_group_target);
         });
 
@@ -1018,8 +1018,7 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         const Scalar current = e[8];
         const bool on_group = e[9] > Scalar{0};
         w.q_start = current;
-        const bool free_for_gas_lift = candidate.under_glo
-            && (this->gaslift_network_response_ || this->gaslift_network_optimizer_);
+        const bool free_for_gas_lift = candidate.under_glo && this->gasLiftOnNetwork_();
         if ((candidate.node_is_choke && this->network_autochoke_) || free_for_gas_lift) {
             // The choke decides these wells' rates through the node pressure;
             // pinning them at what they do now would leave it nothing to act
@@ -2651,6 +2650,142 @@ gasLiftTrial(const std::string& well, const Scalar alq) const
         }
         return std::array<Scalar, 4>{(*potential)[0], (*potential)[1], (*potential)[2],
                                      (*potential)[3]};
+    }
+    return std::nullopt;
+}
+
+template<typename Scalar, typename IndexTraits>
+std::optional<std::array<Scalar, 3>>
+BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
+gasLiftCoupling(const std::string& well, const Scalar alq, const Scalar new_alq,
+                const std::array<Scalar, 3>& own_change) const
+{
+    using Sys = NetworkSolve::ProductionSystem<Scalar>;
+    for (const auto& [root, tree] : last_production_solve_) {
+        if (!tree.system) {
+            continue;
+        }
+        const int w = tree.system->wellIndex(well);
+        if (w < 0) {
+            continue;
+        }
+        // A bounded step is not a solution; its Jacobian is not the response.
+        // A tree an earlier pressure update solved is an earlier iteration's.
+        if (tree.bounded || tree.update != this->pressure_update_
+            || static_cast<int>(tree.state.size()) != tree.system->size()) {
+            return std::nullopt;
+        }
+        auto& c = coupling_cache_[root];
+        if (c.solve != tree.system.get() || c.update != tree.update) {
+            c = CouplingCache{};
+            c.solve = tree.system.get();
+            c.update = tree.update;
+            // The solved system keeps the controls it ended on, which the
+            // Jacobian at its state needs: no finish() here.
+            c.system = std::make_shared<Sys>(*tree.system);
+            c.system->setVfpProperties(*well_model_.getVFPProperties().getProd());
+            c.system->setAnalyticJacobian(true);
+            c.jacobian = c.system->jacobian(tree.state);
+        }
+        // The tables can be rebuilt between calls; never keep a stale pointer.
+        c.system->setVfpProperties(*well_model_.getVFPProperties().getProd());
+        const auto& sys = *c.system;
+        const auto& J = *c.jacobian;
+        const int n = sys.size();
+        const Scalar eff = sys.wells()[w].efficiency;
+        if (!(eff > Scalar{0})) {
+            return std::nullopt;
+        }
+        const std::array<int, 4> idx{sys.qwIdx(w, 0), sys.qwIdx(w, 1), sys.qwIdx(w, 2), sys.bhpIdx(w)};
+        const auto own = [&](const int k) { return std::find(idx.begin(), idx.end(), k) != idx.end(); };
+
+        auto it = c.lambda.find(w);
+        if (it == c.lambda.end()) {
+            // The well's rates are prescribed -- the well model's answer -- so
+            // its rows are unit rows; what responds is the rest of the tree.
+            // The functional is the other wells' production plus the well's
+            // own change at its new node pressure, -J_ww^-1 J_w,rest dx_rest.
+            NetworkSolve::DenseMatrix<Scalar> JT(n);
+            for (int i = 0; i < n; ++i) {
+                for (int j = 0; j < n; ++j) {
+                    JT(i, j) = own(j) ? Scalar(i == j) : J(j, i);
+                }
+            }
+            NetworkSolve::DenseMatrix<Scalar> Jw(4);
+            for (int a = 0; a < 4; ++a) {
+                for (int b = 0; b < 4; ++b) {
+                    Jw(a, b) = J(idx[a], idx[b]);
+                }
+            }
+            std::array<std::vector<Scalar>, 3> g;
+            for (auto& v : g) {
+                v.assign(n, Scalar{0});
+            }
+            bool ok = true;
+            for (int k = 0; k < n && ok; ++k) {
+                if (own(k)) {
+                    continue;
+                }
+                std::vector<Scalar> col(4), z;
+                bool any = false;
+                for (int a = 0; a < 4; ++a) {
+                    col[a] = J(idx[a], k);
+                    any = any || col[a] != Scalar{0};
+                }
+                if (any && (ok = Jw.solve(col, z))) {
+                    for (int ph = 0; ph < 3; ++ph) {
+                        g[ph][k] -= eff * z[ph];
+                    }
+                }
+            }
+            std::array<std::vector<Scalar>, 3> lam;
+            for (int ph = 0; ph < 3 && ok; ++ph) {
+                for (int j = 0; j < sys.numWells(); ++j) {
+                    if (j != w) {
+                        g[ph][sys.qwIdx(j, ph)] += sys.wells()[j].efficiency;
+                    }
+                }
+                ok = JT.solve(g[ph], lam[ph]);
+            }
+            if (!ok) {
+                lam = {};
+            }
+            it = c.lambda.emplace(w, std::move(lam)).first;
+        }
+        const auto& lam = it->second;
+        if (lam[0].empty()) {
+            return std::nullopt;
+        }
+        // The residual change: the prescribed rates, and the lift gas the
+        // well's node adds.
+        std::vector<std::pair<int, Scalar>> dF;
+        for (int ph = 0; ph < 3; ++ph) {
+            dF.emplace_back(idx[ph], -own_change[ph]);
+        }
+        for (const auto& [row, d] : sys.alqResidualChange(tree.state, w, new_alq)) {
+            if (!own(row)) { dF.emplace_back(row, d); }
+        }
+        for (const auto& [row, d] : sys.alqResidualChange(tree.state, w, alq)) {
+            if (!own(row)) { dF.emplace_back(row, -d); }
+        }
+        std::array<Scalar, 3> coupling{};
+        for (const auto& [row, d] : dF) {
+            for (int ph = 0; ph < 3; ++ph) {
+                coupling[ph] -= lam[ph][row] * d;
+            }
+        }
+        for (auto& v : coupling) {
+            v /= eff;
+        }
+        static const bool trace = std::getenv("OPM_GLIFT_TRACE") != nullptr;
+        if (trace) {
+            constexpr Scalar day = 86400.0;
+            OpmLog::debug(fmt::format("Network: gas lift coupling of {} from alq {:.6g} to {:.6g}: "
+                                      "oil {:+.4g} gas {:+.4g} for own oil {:+.4g} gas {:+.4g}",
+                                      well, alq * day, new_alq * day, coupling[1] * day,
+                                      coupling[2] * day, own_change[1] * day, own_change[2] * day));
+        }
+        return coupling;
     }
     return std::nullopt;
 }

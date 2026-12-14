@@ -65,6 +65,8 @@ private:
                           bool debug_ouput = true) const override;
 
     std::optional<RatesAndBhp> computeWellRatesWithALQ_(Scalar alq, Scalar bhp) const override;
+    std::optional<std::array<Scalar, 3>>
+    networkCoupling_(Scalar alq, Scalar new_alq, const std::array<Scalar, 3>& own_change) const override;
     RatesAndBhp computeWellRates_(Scalar bhp,
                                  bool bhp_is_limited,
                                  bool debug_output = true) const override;
