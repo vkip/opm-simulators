@@ -23,22 +23,28 @@
 #ifndef OPM_BLACKOILWELLMODEL_NETWORK_GENERIC_HEADER_INCLUDED
 #define OPM_BLACKOILWELLMODEL_NETWORK_GENERIC_HEADER_INCLUDED
 
+#include <opm/input/eclipse/EclipseState/Phase.hpp>
+#include <opm/input/eclipse/Schedule/Group/Group.hpp>
 #include <opm/input/eclipse/Schedule/Network/ExtNetwork.hpp>
 #include <opm/input/eclipse/Schedule/ScheduleTypes.hpp>
 
 #include <opm/output/data/Groups.hpp>
 
 #include <opm/simulators/flow/NewtonIterationContext.hpp>
-#include <opm/simulators/utils/ParallelCommunication.hpp>
 #include <opm/simulators/wells/network/NetworkNodePressureUpdater.hpp>
+#include <opm/simulators/wells/network/NetworkInjectionSystem.hpp>
+#include <opm/simulators/wells/network/NetworkProductionSystem.hpp>
+#include <opm/simulators/utils/ParallelCommunication.hpp>
 
 #include <array>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace Opm {
@@ -168,24 +174,23 @@ public:
     /// pressures towards them. With use_secant the per-node update is a secant step on
     /// r(P) = P_computed(P) - P (clipped to the bracket [P, P_computed], which contains
     /// the fixed point when the wells respond monotonically); otherwise, and as fallback,
-    /// the change is damped by damping_factor and capped at update_upper_bound. The
-    /// production network uses it only with secant_for_production.
-    /// Returns the largest change, or with use_secant the largest remaining bracket.
+    /// the change is damped by damping_factor and capped at update_upper_bound.
+    /// Returns the largest |r| over the nodes.
     Scalar updatePressures(const int reportStepIdx,
                            const Scalar damping_factor,
                            const Scalar update_upper_bound,
                            const bool use_secant,
                            const bool secant_for_production);
 
-    /// Start a time step: forget the secant history, and take the nodes to hold
-    /// under --network-hold-dying-nodes from the last converged one.
+    /// Forget the secant history; call at the start of every time step.
     void beginTimeStep()
     {
-        for (auto& updaters : pressure_updaters_) {
-            updaters.clear();
+        for (auto& u : pressure_updaters_) {
+            u.clear();
         }
         this->hold_.clear();
         this->hold_logged_.clear();
+        this->newton_held_nodes_.clear();
         if (!this->hold_dying_nodes_) {
             return;
         }
@@ -207,32 +212,14 @@ public:
     /// --network-reopen-flowing-point: start each production node in \p local
     /// (node, THP, liquid and gas rate of the wells re-opened there) at the
     /// lowest THP a well was re-opened at, where it is below the node's
-    /// pressure, and hold it there under --network-hold-dying-nodes. Collective.
+    /// pressure. Collective.
     void seedNodePressures(int reportStepIdx,
                            const std::vector<std::tuple<std::string, Scalar, Scalar, Scalar>>& local);
 
-    /// Keep what wellBackpressureThp() needs at each pressure update; with
-    /// \p group_aware, see --network-backpressure-group-aware.
-    void useBackpressure(const bool on, const bool group_aware)
-    {
-        backpressure_on_ = on;
-        backpressure_group_aware_ = group_aware;
-    }
-
-    /// The THP of a producer's network node if the producer's rates were
-    /// \p surface_rates (opm's signed active-phase rates) and everything
-    /// else in the production network stayed as in the last pressure update:
-    /// the stored node pressure plus the change in the leaf pressure, computed
-    /// down the branch chain from the uppermost fixed-pressure node, that this
-    /// well's rate change alone causes. nullopt where it cannot be evaluated (no
-    /// pressure update yet, an autochoke or invalid node on the chain, a missing
-    /// branch).
-    std::optional<Scalar> wellBackpressureThp(const std::string& well,
-                                              const std::vector<Scalar>& surface_rates) const;
-
-    void assignNodeAndBranchValues(std::map<std::string, data::NodeData>& nodevalues,
-                                   std::map<std::string, data::BranchData>& branchvalues,
-                                   std::map<std::string, data::BranchData>& converged_branchvalues,
+    /// Fill the production node/branch values (GPR, GPRB, ..., with the converged
+    /// pressures recomputed from the current rates) and the gas/water injection
+    /// network node and branch values (GPRG, GPRW) of `values`.
+    void assignNodeAndBranchValues(data::GroupAndNetworkValues& values,
                                    const int reportStepIdx) const;
 
     void commitState()
@@ -263,6 +250,117 @@ public:
     }
 
     bool operator==(const BlackoilWellModelNetworkGeneric<Scalar,IndexTraits>& rhs) const;
+
+
+    /// Solve an injection network simultaneously in its pressures and rates
+    /// instead of relaxing the node pressures against the wells. Off by default;
+    /// --network-solver=newton turns it on. Requires the injectors' implicit IPR
+    /// to have been refreshed, which the templated caller does.
+    void useNewtonSolver(const bool on) { newton_solver_ = on; }
+    bool usesNewtonSolver() const { return newton_solver_; }
+
+    /// Assemble the network Jacobian from the VFP table derivatives instead of
+    /// differencing the residual.
+    void useAnalyticJacobian(const bool on) { analytic_jacobian_ = on; }
+
+    /// Let the network hold the group's total and place the split itself, rather
+    /// than taking each group-controlled well's rate as fixed.
+    void useNetworkGroupControl(const bool on) { network_group_control_ = on; }
+    void useNetworkAutochoke(const bool on) { network_autochoke_ = on; }
+    void setNewtonMaxFailures(const int n) { newton_max_failures_ = n; }
+    /// See --network-newton-pin-blockers.
+    void setNewtonPinBlockers(const int rounds) { newton_pin_blockers_ = rounds; }
+    void setNewtonMaxIterations(const int n) { newton_max_iterations_ = n; }
+    /// Whether the last pressure update solved every network tree it was
+    /// offered simultaneously (and was offered at least one).
+    bool lastUpdateSolvedByNewton() const
+    { return newton_trees_attempted_ > 0 && newton_trees_solved_ == newton_trees_attempted_
+             && newton_bounded_nodes_.empty(); }
+
+    /// See --network-newton-group-rows and --network-newton-safeguarded-step.
+    void useNetworkGroupRows(const bool on) { network_group_rows_ = on; }
+    void useNetworkSafeguardedStep(const bool on, const Scalar share)
+    { network_safeguarded_step_ = on; network_safeguard_share_ = share; }
+
+    /// What --network-newton-group-active-set decided in a production solve:
+    /// each production group's control mode (NONE, FLD or the rate mode on
+    /// which it is at its target), and per well whether it is held at its
+    /// group share. The same on every rank.
+    struct GroupActiveSet
+    {
+        std::map<std::string, Group::ProductionCMode> groups;
+        std::map<std::string, bool> wells;
+        int update = -1;
+    };
+    void useNewtonGroupActiveSet(const bool on) { newton_group_active_set_ = on; }
+    /// See --network-newton-active-set-actual-rates.
+    void useActiveSetActualRates(const bool on) { as_actual_rates_ = on; }
+    /// See --network-solver=newton-hybrid and --network-newton-check.
+    void useNewtonExactTargets(const bool on) { newton_exact_targets_ = on; }
+    void useNewtonCheck(const bool on) { newton_check_ = on; }
+    /// Fixed-control solves: solves, extra decisions, fallbacks to switching.
+    std::tuple<long, long, long> newtonFixedStats() const
+    { return {newton_fixed_solves_, newton_fixed_rounds_, newton_fixed_fallbacks_}; }
+
+    /// Largest relative difference, over this rank's producers in the last
+    /// production solves, between the rates the solve's inflow lines give at
+    /// the wells' current bhp and their current rates.
+    Scalar productionIprMismatch() const;
+
+    /// --network-newton-check: the production groups of the last active set,
+    /// their rates from the well state against their targets. Collective.
+    void logActiveSetStateCheck(int reportStepIdx) const;
+    void setGroupSwitchTolerance(const Scalar tol) { group_switch_tolerance_ = tol; }
+    /// The set from the current pressure update; nullopt if none was decided in it.
+    const GroupActiveSet* currentGroupActiveSet() const
+    {
+        return (group_active_set_.has_value() && group_active_set_->update == pressure_update_)
+            ? &*group_active_set_ : nullptr;
+    }
+
+    /// The last production solve's rates (opm's signed active-phase rates) and
+    /// bhp for a well it has on THP control; false if no solve covers it so.
+    bool predictedWellState(const std::string& well,
+                            std::vector<Scalar>& surface_rates,
+                            Scalar& bhp) const;
+
+    /// The THP of a producer's network node if the producer's rates were
+    /// \p surface_rates (opm's signed active-phase rates) and everything
+    /// else in the production network stayed as in the last pressure update:
+    /// the stored node pressure plus the change in the leaf pressure, computed
+    /// down the branch chain from the uppermost fixed-pressure node, that this
+    /// well's rate change alone causes. nullopt where it cannot be evaluated (no snapshot of the well,
+    /// an autochoke or invalid node on the chain, a missing branch).
+    /// \p chain_only skips the solved-network response of --network-backpressure-group-aware.
+    std::optional<Scalar> wellBackpressureThp(const std::string& well,
+                                              const std::vector<Scalar>& surface_rates,
+                                              bool chain_only = false) const;
+
+    /// Production network solves so far: count, failures, seconds.
+    std::tuple<long, long, double> newtonSolveStats() const
+    { return {newton_solves_, newton_failed_solves_, newton_solve_time_}; }
+    void useNetworkComplementarity(const bool on) { network_complementarity_ = on; }
+    /// Per local well, the hydrostatic correction its tubing table needs;
+    /// computed on the typed side, where the well's density lives.
+    void setWellVfpDp(const std::string& well, const Scalar dp) { well_vfp_dp_[well] = dp; }
+    bool networkAutochoke() const { return network_autochoke_; }
+    /// Answer the gas lift optimiser's trials from the network instead of
+    /// from a well solve at a fixed thp.
+    void useGasLiftNetworkResponse(const bool on) { gaslift_network_response_ = on; }
+    /// See --network-backpressure-group-aware.
+    void useBackpressureGroupAware(const bool on) { backpressure_group_aware_ = on; }
+    bool gasLiftNetworkResponse() const { return gaslift_network_response_; }
+
+    /// What a well would produce, and at what bhp, with its lift gas set to
+    /// alq -- with every node pressure responding. Water, oil, gas, bhp, all
+    /// SI and production positive; nullopt if the well is in no solved tree
+    /// or the trial does not converge.
+    std::optional<std::array<Scalar, 4>>
+    gasLiftTrial(const std::string& well, const Scalar alq) const;
+
+    /// Write each network system that fails to converge, for replay in
+    /// tests/test_networksolve.cpp. Empty disables it.
+    void dumpNetworkFailuresTo(const std::string& prefix) { network_dump_prefix_ = prefix; }
 
 protected:
     /// See setNodePressureOverrides().
@@ -360,34 +458,84 @@ protected:
     // Domain-scoped pressure state to avoid collisions between production and injection networks.
     std::array<std::map<std::string, Scalar>, details::domainIndex(details::NetworkDomain::Count)> domain_node_pressures_;
     std::array<std::map<std::string, data::BranchData>, details::domainIndex(details::NetworkDomain::Count)> domain_branch_data_;
-    // Nodes without a valid VFP solution in the last evaluation (per domain); not serialized,
-    // recomputed on every updatePressures().
-    std::array<std::set<std::string>, details::domainIndex(details::NetworkDomain::Count)> domain_invalid_nodes_;
-    int invalid_nodes_report_step_{-1};
-    // Per node: state of the bracketing/secant pressure update. Not serialized.
-    std::array<std::map<std::string, NodePressureUpdater<Scalar>>,
-               details::domainIndex(details::NetworkDomain::Count)> pressure_updaters_;
+    /// Node pressures from the simultaneous solve, or nullopt if it did not
+    /// converge -- in which case the caller keeps the fixed-point result.
+    std::optional<std::map<std::string, Scalar>>
+    newtonInjectionNodePressures(const Network::ExtNetwork& network,
+                        const Phase injection_phase,
+                        const int reportStepIdx,
+                        const Network::Node& root) const;
+
+    /// The same for a production network. A rate is three numbers instead of
+    /// one and the wells are producers, which is the whole difference.
+    std::optional<std::map<std::string, Scalar>>
+    newtonProductionNodePressures(const Network::ExtNetwork& network,
+                                  const int reportStepIdx,
+                                  const Network::Node& root) const;
+
+    bool newton_solver_ = false;
+    bool analytic_jacobian_ = false;
+    bool network_group_control_ = false;
+    bool network_autochoke_ = false;
+    bool network_complementarity_ = false;
+    bool network_group_rows_ = false;
+    bool network_safeguarded_step_ = false;
+    Scalar network_safeguard_share_ = 0.0;
+    bool newton_group_active_set_ = false;
+    bool as_actual_rates_ = false;
+    bool newton_exact_targets_ = false;
+    bool newton_check_ = false;
+    mutable long newton_fixed_solves_ = 0;
+    mutable long newton_fixed_rounds_ = 0;
+    mutable long newton_fixed_fallbacks_ = 0;
+    Scalar group_switch_tolerance_ = 0.0;
+    mutable std::optional<GroupActiveSet> group_active_set_;
     /// --network-hold-dying-nodes: per production node, the pressure to hold
     /// it at this time step if its flow dies, and the liquid and gas rates it
-    /// had at the last converged time step.
+    /// had (the last converged ones, or those of the wells re-opened there).
     struct HoldRef { Scalar pressure; Scalar liquid; Scalar gas; };
     bool hold_dying_nodes_ = false;
     std::map<std::string, HoldRef> hold_;
     std::set<std::string> hold_logged_;
+    /// Nodes the simultaneous solve has held this time step, as holdDyingNode_() would.
+    mutable std::set<std::string> newton_held_nodes_;
     /// Holds \p name at its HoldRef pressure if its flow has died and
     /// \p computed_pressure is above it; true if it did.
     bool holdDyingNode_(const std::string& name, Scalar& computed_pressure, int reportStepIdx);
-
-    /// Producers' network-weighted rates (water, oil, gas; production
-    /// positive) and leaf node at the last production pressure update: the
-    /// rates the branch data were computed with.
-    struct BackpressureRef { std::string node; Scalar efficiency; std::array<Scalar, 3> rates; bool grup = false; };
-    bool backpressure_on_ = false;
-    bool backpressure_group_aware_ = false;
-    std::map<std::string, BackpressureRef> backpressure_ref_;
-    int backpressure_step_ = -1;
-    /// Counts production pressure updates; caches carry the one they belong to.
-    int pressure_update_ = 0;
+    /// Nodes of trees whose solution the safeguard did not give the wells at
+    /// once in the current pressure update.
+    mutable std::set<std::string> newton_bounded_nodes_;
+    std::map<std::string, Scalar> well_vfp_dp_;
+    /// Last production solve per tree root: the inputs it was built from and
+    /// what it gave. Inside a network sub-loop the wells are frozen, so the
+    /// same inputs come back sub-iteration after sub-iteration.
+    struct SolvedTree {
+        std::vector<Scalar> inputs;
+        std::map<std::string, Scalar> pressures;
+        std::vector<std::string> order;                     // node names by index
+        std::shared_ptr<const NetworkSolve::ProductionSystem<Scalar>> system;
+        /// Per well: water/oil/gas rates (production positive) and bhp at the solution.
+        std::map<std::string, std::pair<std::array<Scalar, 3>, Scalar>> wells;
+        /// The safeguard gave its nodes the bounded step, not the solution.
+        bool bounded = false;
+        /// The converged unknowns, and the pressure update that last confirmed them.
+        std::vector<Scalar> state;
+        int update = -1;
+        /// Per node index: d(node pressure)/d(extra water, oil, gas source at the node).
+        std::map<int, std::array<Scalar, 3>> sensitivity;
+        /// Per well: nonlinear over linear pressure response, for wells large
+        /// enough to need it.
+        std::map<std::string, Scalar> secant;
+        /// --network-newton-group-active-set: what this solve decided.
+        std::optional<GroupActiveSet> active_set;
+    };
+    mutable std::map<std::string, SolvedTree> last_production_solve_;
+    /// The change of \p leaf's pressure when \p delta (network-weighted, by
+    /// IndexTraits phase) is added there, from the last solved tree holding it:
+    /// group rows, pools and the other wells' tubing respond. nullopt where no
+    /// current solve covers the leaf or the well is in that solve.
+    std::optional<Scalar> solvedNetworkResponse_(const std::string& well, const std::string& leaf,
+                                                 const std::vector<Scalar>& delta) const;
     /// What the other group-controlled wells of a well's controlling group
     /// would give up to keep the group's target: per network node, the
     /// water/oil/gas rates of those under it, and their total in the target's mode.
@@ -399,8 +547,63 @@ protected:
     };
     const GroupCompensation& groupCompensation_(const std::string& well) const;
     mutable std::map<std::string, GroupCompensation> group_compensation_;
-    /// Fills backpressure_ref_ from the current well state. Collective with group_aware.
-    void updateBackpressureReference_(int reportStepIdx);
+    /// Wells the complementarity solve shut earlier in this report step. A
+    /// dying well the network shuts, the well model stops, and the pressure
+    /// it leaves behind re-opens -- 581 stops on one well in one run.
+    mutable std::set<std::string> network_shut_;
+    double network_shut_time_ = -1.0, network_shut_dt_ = -1.0;
+    /// Fail fast: after this many failed production solves of a tree in one
+    /// time step, the rest of the step uses the relaxed update (0: no limit).
+    int newton_max_failures_ = 0;
+    int newton_pin_blockers_ = 0;
+    int newton_max_iterations_ = 50;
+    int newton_trees_attempted_ = 0;
+    int newton_trees_solved_ = 0;
+    /// What the simulator asks of a network solve. The tolerance is on the
+    /// scaled residual, so it is dimensionless; past the iteration limit the
+    /// relaxed update takes over for that sub-iteration. A solve whose residual
+    /// has not improved for 8 iterations with a fixed active set is handed back
+    /// at once: every rank solves the system, so a failing solve costs all of them.
+    NetworkSolve::Parameters<Scalar> solveParams() const
+    { return {Scalar{1e-2}, newton_max_iterations_, 8}; }
+    /// Producers' network-weighted rates (water, oil, gas; production
+    /// positive) and leaf node at the last production pressure update: the
+    /// rates the branch data were computed with.
+    struct BackpressureRef { std::string node; Scalar efficiency; std::array<Scalar, 3> rates; bool grup = false; };
+    std::map<std::string, BackpressureRef> backpressure_ref_;
+    int backpressure_step_ = -1;
+    /// Counts production pressure updates; solved trees and caches carry the one they belong to.
+    int pressure_update_ = 0;
+    mutable std::map<std::string, int> newton_step_failures_;
+    mutable double newton_solve_time_ = 0.0;
+    mutable long newton_solves_ = 0;
+    mutable long newton_failed_solves_ = 0;
+public:
+    /// Called at each network balance; a new time step forgets the shuts.
+    /// A report step was too long: wells shut on an early iterate stayed
+    /// shut for weeks and the step chopped (27 -> 88 time steps).
+    void noteNetworkTimeStep(const double time, const double dt)
+    {
+        if (time != network_shut_time_ || dt != network_shut_dt_) {
+            network_shut_.clear();
+            newton_step_failures_.clear();
+            network_shut_time_ = time;
+            network_shut_dt_ = dt;
+        }
+    }
+protected:
+    bool gaslift_network_response_ = false;
+    bool backpressure_group_aware_ = false;
+    std::string network_dump_prefix_;
+    mutable int network_dumps_written_ = 0;
+
+    // Nodes without a valid VFP solution in the last evaluation (per domain); not serialized,
+    // recomputed on every updatePressures().
+    std::array<std::set<std::string>, details::domainIndex(details::NetworkDomain::Count)> domain_invalid_nodes_;
+    int invalid_nodes_report_step_{-1};
+    // Per node: state of the bracketing/secant pressure update. Not serialized.
+    std::array<std::map<std::string, NodePressureUpdater<Scalar>>,
+               details::domainIndex(details::NetworkDomain::Count)> pressure_updaters_;
     // Valid network pressures for output and initialization for safe restart after failed iterations
     std::map<std::string, Scalar> last_valid_node_pressures_;
     // Valid network branch pressure drops and flow rates for output (outlet branch for production network, inlet branch for injection network) for safe restart after failed iterations

@@ -58,6 +58,9 @@ public:
 
     const WellInterfaceGeneric<Scalar, IndexTraits>& getWell() const override { return well_; }
 
+protected:
+    std::optional<RatesAndBhp> computeWellRatesWithALQ_(Scalar alq, Scalar bhp) const override;
+
 private:
     std::optional<Scalar>
     computeBhpAtThpLimit_(Scalar alq,

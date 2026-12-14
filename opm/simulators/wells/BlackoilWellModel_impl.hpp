@@ -65,6 +65,7 @@
 #include <iomanip>
 #include <optional>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include <fmt/format.h>
@@ -360,8 +361,12 @@ namespace Opm {
 
         this->switched_prod_groups_.clear();
         this->switched_inj_groups_.clear();
+        this->late_switched_groups_.clear();
+        this->late_pending_groups_.clear();
         this->network_.useHoldDyingNodes(param_.network_hold_dying_nodes_);
         this->network_.beginTimeStep();
+        this->groupStateHelper().setSwitchTolerance(param_.group_switch_tolerance_);
+        this->network_balanced_ = true;
 
         if (this->wellStructureChangedDynamically_) {
             // Something altered the well structure/topology.  Possibly
@@ -668,10 +673,14 @@ namespace Opm {
             const auto& prod_network = this->schedule()[timeStepIdx].network();
             const bool under_network = well->isProducer() && prod_network.active()
                 && prod_network.has_node(wellEcl.groupName());
-            if ((param_.network_backpressure_operability_ || param_.network_reopen_flowing_point_)
-                && under_network) {
+            if (param_.network_backpressure_operability_ && under_network) {
                 well->setNetworkThpFunction([this, well_name](const std::vector<Scalar>& rates) {
                     return this->network_.wellBackpressureThp(well_name, rates);
+                });
+            }
+            if (param_.network_reopen_flowing_point_ && under_network) {
+                well->setNetworkChainThpFunction([this, well_name](const std::vector<Scalar>& rates) {
+                    return this->network_.wellBackpressureThp(well_name, rates, /*chain_only=*/true);
                 });
             }
 
@@ -1299,10 +1308,14 @@ namespace Opm {
 
         Dune::Timer networkTimer;
         networkTimer.start();
+        const bool handed = this->lateGroupCheck_(simulator_.episodeIndex(), local_deferredLogger);
         const bool well_group_control_changed = updateWellControlsAndNetwork(
                             /*mandatory_network_balance=*/false,
                             dt,
                             local_deferredLogger);
+        if (handed && well_group_control_changed) {
+            network_needs_more_balancing_force_another_newton_iteration_ = true;
+        }
         // the control/network update is part of the facility calculations,
         // together with the time step preparation of the wells above
         const double network_time = networkTimer.stop();
@@ -1488,6 +1501,8 @@ namespace Opm {
         if (this->schedule()[reportStepIdx].network().active()) {
             last_report_.network_balance_time += networkBalanceTimer.stop();
         }
+        this->network_balanced_ = network_imbalance <= this->schedule()[reportStepIdx].network_balance().pressure_tolerance()
+            || this->network_.lastUpdateSolvedByNewton();
 #ifdef RESERVOIR_COUPLING_ENABLED
         if (this->isReservoirCouplingMaster()) {
             this->rescoupHelper_.maybeExchangeNetworkOuterIterationWithSlaves(more_inner_network_update);
@@ -1862,6 +1877,21 @@ namespace Opm {
             // the well_group_control_changed info is already communicated
             report.setWellGroupTargetsViolated(this->lastReport().well_group_control_changed);
             report.setNetworkNotYetBalancedForceAnotherNewtonIteration(network_needs_more_balancing_force_another_newton_iteration_);
+            const int episodeIdx = simulator_.episodeIndex();
+            if (report.converged() && param_.network_newton_late_group_switch_
+                && param_.network_newton_group_active_set_ && this->schedule()[episodeIdx].network().active()) {
+                const Scalar tol = param_.network_newton_late_group_switch_tolerance_ >= 0.0
+                    ? param_.network_newton_late_group_switch_tolerance_ : param_.group_switch_tolerance_;
+                auto groups = this->overTargetGroups_(episodeIdx, this->late_pending_over_, tol);
+                std::erase_if(groups, [&](const std::string& g) {
+                    return !this->late_switched_groups_.empty() && this->underLateSwitchedGroup_(g, episodeIdx);
+                });
+                if (!groups.empty()) {
+                    this->late_pending_groups_ = std::move(groups);
+                    this->late_pending_iteration_ = simulator_.problem().iterationContext().iteration();
+                    report.setNetworkNotYetBalancedForceAnotherNewtonIteration(true);
+                }
+            }
         }
 
         if (this->terminal_output_) {
@@ -1928,11 +1958,50 @@ namespace Opm {
         size_t iter = 0;
         bool changed_well_group = false;
         const Group& fieldGroup = this->schedule().getGroup("FIELD", episodeIdx);
+        // --network-newton-group-active-set: the last network solve decided the
+        // groups' controls and which wells are held at their group shares.  Each
+        // decision is applied once; until the next one the wells it covers only
+        // check their own limits.
+        const auto* active_set = param_.network_newton_group_active_set_
+            ? this->network_.currentGroupActiveSet() : nullptr;
+        bool active_set_changed = false;
+        if (active_set != nullptr && active_set->update != this->applied_active_set_update_) {
+            this->applied_active_set_update_ = active_set->update;
+            active_set_changed = this->applyNetworkGroupActiveSet_(*active_set, deferred_logger);
+        }
+        if (param_.network_newton_group_active_set_) {
+            for (const auto& well : well_container_) {
+                well->setGroupControlDecidedByNetwork(active_set != nullptr
+                                                      && active_set->wells.count(well->name()) > 0
+                                                      && (this->late_switched_groups_.empty()
+                                                          || !this->underLateSwitchedGroup_(
+                                                                 well->wellEcl().groupName(), episodeIdx)));
+            }
+        }
+        // --group-switch-on-balanced-network: the rates of an unbalanced network
+        // iteration are transient; from the last NUPCOL iteration on, check anyway.
+        const bool check_groups = active_set == nullptr
+            && (!param_.group_switch_on_balanced_network_ || this->network_balanced_
+                || !simulator_.problem().iterationContext().withinNupcol(this->schedule()[episodeIdx].nupcol() - 1));
+        if (!check_groups && active_set == nullptr) {
+            deferred_logger.debug("Group controls not checked: the network is not balanced yet");
+        }
         // Check group individual constraints.
         // iterate a few times to make sure all constraints are honored
         const std::size_t max_iter = param_.well_group_constraints_max_iterations_;
         while(!changed_well_group && iter < max_iter) {
-            changed_well_group = updateGroupControls(fieldGroup, deferred_logger, episodeIdx);
+            if (check_groups) {
+                changed_well_group = updateGroupControls(fieldGroup, deferred_logger, episodeIdx);
+            } else {
+                // Groups handed over after converging above target: checked as without the active set.
+                for (const auto& name : this->late_switched_groups_) {
+                    const auto& group = this->schedule().getGroup(name, episodeIdx);
+                    if (name == "FIELD" || !this->underLateSwitchedGroup_(group.parent(), episodeIdx)) {
+                        changed_well_group = updateGroupControls(group, deferred_logger, episodeIdx)
+                            || changed_well_group;
+                    }
+                }
+            }
 
             // Check wells' group constraints and communicate.
             bool changed_well_to_group = false;
@@ -1990,7 +2059,77 @@ namespace Opm {
         // update wsolvent fraction for REIN wells
         this->updateWsolvent(fieldGroup, episodeIdx,  this->nupcolWellState());
 
-        return changed_well_group;
+        return changed_well_group || active_set_changed;
+    }
+
+
+    template<typename TypeTag>
+    bool
+    BlackoilWellModel<TypeTag>::
+    applyNetworkGroupActiveSet_(const typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::GroupActiveSet& set,
+                                DeferredLogger& deferred_logger)
+    {
+        const int episodeIdx = simulator_.episodeIndex();
+        auto& group_state = this->groupState();
+        bool changed = false;
+        for (const auto& [gname, decided] : set.groups) {
+            if (!this->schedule().hasGroup(gname, episodeIdx) || this->late_switched_groups_.count(gname) > 0) {
+                continue;
+            }
+            auto mode = decided;
+            if (mode == Group::ProductionCMode::FLD
+                && !this->schedule().getGroup(gname, episodeIdx).productionGroupControlAvailable()) {
+                mode = Group::ProductionCMode::NONE;
+            }
+            const auto current = group_state.production_control(gname);
+            const bool both_free = (current == Group::ProductionCMode::NONE || current == Group::ProductionCMode::FLD)
+                && (mode == Group::ProductionCMode::NONE || mode == Group::ProductionCMode::FLD);
+            if (current != mode && !(both_free && mode == Group::ProductionCMode::NONE)) {
+                group_state.production_control(gname, mode);
+                changed = true;
+                if (this->terminal_output_) {
+                    deferred_logger.debug(fmt::format("Network: group {} from {} to {} (network solve)", gname,
+                                                      Group::ProductionCMode2String(current),
+                                                      Group::ProductionCMode2String(mode)));
+                }
+            }
+        }
+        const auto& summary_state = this->summaryState();
+        std::vector<int> released;
+        for (std::size_t i = 0; i < well_container_.size(); ++i) {
+            const auto& well = well_container_[i];
+            const auto it = set.wells.find(well->name());
+            if (it == set.wells.end()
+                || (!this->late_switched_groups_.empty()
+                    && this->underLateSwitchedGroup_(well->wellEcl().groupName(), episodeIdx))) {
+                continue;
+            }
+            auto& ws = this->wellState().well(well->indexOfWell());
+            if (ws.status != WellStatus::OPEN) {
+                continue;
+            }
+            if (it->second && ws.production_cmode != Well::ProducerCMode::GRUP) {
+                ws.production_cmode = Well::ProducerCMode::GRUP;
+                changed = true;
+            } else if (!it->second && ws.production_cmode == Well::ProducerCMode::GRUP) {
+                ws.production_cmode = well->wellHasTHPConstraints(summary_state)
+                    ? Well::ProducerCMode::THP : Well::ProducerCMode::BHP;
+                released.push_back(static_cast<int>(i));
+                changed = true;
+            }
+        }
+        changed = this->comm().max(static_cast<int>(changed)) > 0;
+        if (changed) {
+            this->updateAndCommunicate(episodeIdx);
+            OPM_BEGIN_PARALLEL_TRY_CATCH()
+            for (const int i : released) {
+                well_container_[i]->updateWellStateWithTarget(simulator_, this->groupStateHelper(),
+                                                                this->wellState());
+            }
+            OPM_END_PARALLEL_TRY_CATCH("BlackoilWellModel::applyNetworkGroupActiveSet_ failed: ",
+                                       simulator_.gridView().comm())
+        }
+        return changed;
     }
 
 
@@ -2064,6 +2203,107 @@ namespace Opm {
             changed = changed || changed_this;
         }
         return changed;
+    }
+
+    template<typename TypeTag>
+    std::vector<std::string>
+    BlackoilWellModel<TypeTag>::
+    overTargetGroups_(const int reportStepIdx, std::string& over, const Scalar tolerance) const
+    {
+        using CM = Group::ProductionCMode;
+        const auto& pu = this->phaseUsage();
+        const int oil = pu.canonicalToActivePhaseIdx(IndexTraits::oilPhaseIdx);
+        const int water = pu.canonicalToActivePhaseIdx(IndexTraits::waterPhaseIdx);
+        const int gas = pu.canonicalToActivePhaseIdx(IndexTraits::gasPhaseIdx);
+        std::vector<std::tuple<std::string, CM, Scalar>> limits;
+        std::vector<Scalar> rates;
+        for (const auto& name : this->schedule().groupNames(reportStepIdx)) {
+            const auto& group = this->schedule().getGroup(name, reportStepIdx);
+            if (!group.isProductionGroup()) {
+                continue;
+            }
+            const auto controls = group.productionControls(this->summaryState());
+            for (const auto& [mode, target] : {std::pair{CM::ORAT, controls.oil_target},
+                                               std::pair{CM::WRAT, controls.water_target},
+                                               std::pair{CM::GRAT, controls.gas_target},
+                                               std::pair{CM::LRAT, controls.liquid_target}}) {
+                if (!group.has_control(mode) || !(target > 0.0)) {
+                    continue;
+                }
+                const auto sum = [&](const int phase) {
+                    return phase < 0 ? Scalar{0}
+                                     : this->groupStateHelper().sumWellSurfaceRates(group, phase, /*injector=*/false);
+                };
+                limits.emplace_back(name, mode, static_cast<Scalar>(target));
+                rates.push_back(mode == CM::ORAT ? sum(oil) : mode == CM::WRAT ? sum(water)
+                                : mode == CM::GRAT ? sum(gas) : sum(oil) + sum(water));
+            }
+        }
+        if (!rates.empty()) {
+            this->comm().sum(rates.data(), rates.size());
+        }
+        over.clear();
+        std::vector<std::string> over_groups;
+        for (std::size_t i = 0; i < limits.size(); ++i) {
+            const auto& [name, mode, target] = limits[i];
+            if (rates[i] > target * (1.0 + tolerance)) {
+                over += fmt::format(" {} {} {:.6g}/{:.6g}", name, Group::ProductionCMode2String(mode),
+                                    rates[i] * 86400, target * 86400);
+                if (over_groups.empty() || over_groups.back() != name) {
+                    over_groups.push_back(name);
+                }
+            }
+        }
+        return over_groups;
+    }
+
+    template<typename TypeTag>
+    bool
+    BlackoilWellModel<TypeTag>::
+    lateGroupCheck_(const int reportStepIdx, DeferredLogger& deferred_logger)
+    {
+        if (!param_.network_newton_group_active_set_ || !this->schedule()[reportStepIdx].network().active()) {
+            return false;
+        }
+        // The Newton iterations converged with these groups over target (getWellConvergence):
+        // the network solve's estimates were off, so the usual group control, which works
+        // from the wells' own rates, takes them over for the rest of the attempt.
+        if (this->late_pending_groups_.empty()) {
+            return false;
+        }
+        // Only from the convergence check of the previous Newton iteration, not the pre-step balance.
+        const bool due = simulator_.problem().iterationContext().iteration() == this->late_pending_iteration_ + 1;
+        std::string handed;
+        for (const auto& name : this->late_pending_groups_) {
+            if (due && this->late_switched_groups_.insert(name).second) {
+                handed += " " + name;
+            }
+        }
+        this->late_pending_groups_.clear();
+        if (handed.empty()) {
+            return false;
+        }
+        if (this->terminal_output_) {
+            deferred_logger.debug(fmt::format("Network: converged over target:{}; group control takes "
+                                              "over under{}", this->late_pending_over_, handed));
+        }
+        return true;
+    }
+
+    template<typename TypeTag>
+    bool
+    BlackoilWellModel<TypeTag>::
+    underLateSwitchedGroup_(std::string group, const int reportStepIdx) const
+    {
+        while (true) {
+            if (this->late_switched_groups_.count(group) > 0) {
+                return true;
+            }
+            if (group == "FIELD") {
+                return false;
+            }
+            group = this->schedule().getGroup(group, reportStepIdx).parent();
+        }
     }
 
     template<typename TypeTag>

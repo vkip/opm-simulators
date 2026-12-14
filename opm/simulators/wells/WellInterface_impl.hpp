@@ -238,10 +238,11 @@ namespace Opm
             return false;
         }
         bool changed = false;
-        if (iog == IndividualOrGroup::Individual) {
+        if (iog == IndividualOrGroup::Individual
+            || (iog == IndividualOrGroup::Both && this->group_control_by_network_)) {
             changed = this->checkIndividualConstraints(ws, summaryState, deferred_logger);
         } else if (iog == IndividualOrGroup::Group) {
-            changed = this->checkGroupConstraints(
+            changed = !this->group_control_by_network_ && this->checkGroupConstraints(
                 groupStateHelper, schedule, summaryState, true, well_state
             );
         } else {
@@ -435,7 +436,8 @@ namespace Opm
                     if (! (isGroupControl && !this->param_.check_group_constraints_inner_well_iterations_)) {
                         changed = this->checkIndividualConstraints(ws, summary_state, deferred_logger, inj_controls, prod_controls);
                     }
-                    if (hasGroupControl && this->param_.check_group_constraints_inner_well_iterations_) {
+                    if (hasGroupControl && this->param_.check_group_constraints_inner_well_iterations_
+                        && !this->group_control_by_network_) {
                         changed = changed || this->checkGroupConstraints(
                             groupStateHelper, schedule, summary_state, false, well_state
                         );
@@ -588,7 +590,7 @@ namespace Opm
         // against. Test the well instead where its own flow would put the node.
         this->flowing_reopen_thp_.reset();
         if (this->param_.network_reopen_flowing_point_ && this->isProducer() && has_thp_limit
-            && this->getDynamicThpLimit().has_value() && this->network_thp_function_) {
+            && this->getDynamicThpLimit().has_value() && this->network_chain_thp_function_) {
             const auto saved_ws = ws;
             const auto saved_status = this->wellStatus_;
             const auto saved_operability = this->operability_status_;
@@ -1178,7 +1180,7 @@ namespace Opm
                       const SummaryState& summary_state,
                       WellStateType& well_state)
     {
-        if (!this->isProducer() || !this->network_thp_function_
+        if (!this->isProducer() || !this->network_chain_thp_function_
             || !this->wellHasTHPConstraints(summary_state) || !this->getDynamicThpLimit().has_value()) {
             return std::nullopt;
         }
@@ -1220,7 +1222,7 @@ namespace Opm
             for (std::size_t p = 0; p < q.size(); ++p) {
                 q[p] = std::min(ipr_b[p] * *bhp - ipr_a[p], Scalar{0});
             }
-            const auto g = this->network_thp_function_(q);
+            const auto g = this->network_chain_thp_function_(q);
             if (!g.has_value()) {
                 return std::nullopt;
             }

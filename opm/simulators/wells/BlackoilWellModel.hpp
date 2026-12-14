@@ -79,6 +79,7 @@
 
 #include <cstddef>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -288,9 +289,28 @@ template<class Scalar> class WellContributions;
 
             void updateAndCommunicate(const int reportStepIdx);
 
+            /// --network-newton-group-active-set: put the groups and wells on the
+            /// controls the last network solve found; true if any changed.
+            bool applyNetworkGroupActiveSet_(
+                const typename BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::GroupActiveSet& set,
+                DeferredLogger& deferred_logger);
+
             bool updateGroupControls(const Group& group,
                                     DeferredLogger& deferred_logger,
                                     const int reportStepIdx);
+
+            /// --network-newton-late-group-switch: whether production groups over a
+            /// rate target when the Newton iterations converged are handed over to
+            /// the usual group control now. Collective.
+            bool lateGroupCheck_(int reportStepIdx, DeferredLogger& deferred_logger);
+
+            /// Production groups whose rate exceeds a rate target by more than
+            /// \p tolerance; \p over describes them. Collective.
+            std::vector<std::string> overTargetGroups_(int reportStepIdx, std::string& over,
+                                                       Scalar tolerance) const;
+
+            /// Whether \p group or a group above it is in late_switched_groups_.
+            bool underLateSwitchedGroup_(std::string group, int reportStepIdx) const;
 
             static constexpr int numResDofs = Indices::numEq;
             static constexpr int numWellDofs = numResDofs + 1;//NB will fail for for thermal for now
@@ -619,6 +639,16 @@ template<class Scalar> class WellContributions;
 
             // A flag to tell the convergence report whether we need to take another newton step
             bool network_needs_more_balancing_force_another_newton_iteration_{false};
+            // Whether the last network update left the node pressures balanced (or solved).
+            bool network_balanced_{true};
+            // The network update whose group active set was last applied.
+            int applied_active_set_update_{-1};
+            // Groups handed to the usual group control past the balancing window in this attempt.
+            std::set<std::string> late_switched_groups_{};
+            // Groups over target when the Newton iterations converged, to hand over next iteration.
+            mutable std::vector<std::string> late_pending_groups_{};
+            mutable std::string late_pending_over_{};
+            mutable int late_pending_iteration_{-1};
 
             std::vector<Scalar> B_avg_{};
 

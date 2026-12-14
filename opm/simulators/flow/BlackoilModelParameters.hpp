@@ -165,6 +165,32 @@ struct NetworkBackpressureOperability { static constexpr bool value = true; };
 struct NetworkBackpressureGroupAware { static constexpr bool value = true; };
 struct NetworkReopenFlowingPoint { static constexpr bool value = true; };
 struct WellTestNetworkPrecheck { static constexpr bool value = true; };
+struct NetworkSolver { static constexpr auto value = "fixedpoint"; };
+struct NetworkGroupControl { static constexpr bool value = false; };
+struct NetworkNewtonMaxFailures { static constexpr int value = 3; };
+struct NetworkNewtonPinBlockers { static constexpr int value = 0; };
+struct NetworkNewtonLateGroupSwitch { static constexpr bool value = false; };
+template<class Scalar>
+struct NetworkNewtonLateGroupSwitchTolerance { static constexpr Scalar value = -1.0; };
+struct NetworkNewtonActiveSetActualRates { static constexpr bool value = false; };
+template<class Scalar>
+struct NetworkNewtonIprTolerance { static constexpr Scalar value = -1.0; };
+struct NetworkNewtonCheck { static constexpr bool value = false; };
+struct NetworkNewtonMaxIterations { static constexpr int value = 50; };
+struct NetworkNewtonSkipConfirmation { static constexpr bool value = false; };
+struct NetworkNewtonGroupRows { static constexpr bool value = false; };
+struct NetworkNewtonSafeguardedStep { static constexpr bool value = false; };
+template<class Scalar>
+struct NetworkNewtonSafeguardShare { static constexpr Scalar value = 0.1; };
+template<class Scalar>
+struct GroupSwitchTolerance { static constexpr Scalar value = 0.0; };
+struct GroupSwitchOnBalancedNetwork { static constexpr bool value = false; };
+struct NetworkNewtonGroupActiveSet { static constexpr bool value = false; };
+struct NetworkAutochoke { static constexpr bool value = false; };
+struct NetworkAutochokeBracketSamples { static constexpr int value = 300; };
+struct NetworkComplementarity { static constexpr bool value = false; };
+struct GasLiftNetworkResponse { static constexpr bool value = false; };
+struct NetworkDumpFailures { static constexpr auto value = ""; };
 // Reservoir coupling: when false (default) the master exchanges node pressures
 // and slave rates with the slaves once per master inner network sub-iteration
 // (tight coupling).  When true, the exchange happens only once per master outer network
@@ -378,8 +404,8 @@ public:
     /// puts on its network node.
     bool network_backpressure_operability_;
 
-    /// In that back-pressure, the other group-controlled wells of the well's
-    /// controlling group give way.
+    /// The back-pressure check lets the group's other wells give way: from the
+    /// solved network under the Newton solver, by group compensation otherwise.
     bool network_backpressure_group_aware_;
 
     /// Test a producer whose node pressure leaves it no stable point at the
@@ -389,6 +415,89 @@ public:
     /// Skip the full well test of a producer under a production network when
     /// a cheap check finds no operable point at its node pressure.
     bool well_test_network_precheck_;
+
+    /// How the production and injection networks are solved: "fixedpoint"
+    /// (default) relaxes the node pressures against the wells; "newton" solves
+    /// pressures and rates simultaneously with an analytic Jacobian, falling
+    /// back to the fixed point when it does not converge. --network-solver=newton-hybrid
+    /// is "newton" here, with network_newton_exact_group_targets_ set.
+    std::string network_solver_;
+
+    /// Let the network place the split of a group's injection total itself.
+    bool network_group_control_;
+
+    /// Failed production network solves per tree and time step after which the
+    /// rest of the step uses the relaxed update (--network-solver=newton; 0: no limit).
+    int network_newton_max_failures_;
+
+    /// Re-solves of a failed production network solve with the wells blocking
+    /// it pinned at their current rates; 0 off.
+    int network_newton_pin_blockers_;
+
+    /// A production group above a rate target when the Newton iterations converge
+    /// goes to OPM's group control for the rest of the attempt.
+    bool network_newton_late_group_switch_;
+
+    /// How far over a target a converged group must be to be handed over; < 0: the
+    /// group switch tolerance.
+    Scalar network_newton_late_group_switch_tolerance_;
+
+    /// In the last network balance of the window, the group active set counts each
+    /// free well at no less than it produces now.
+    bool network_newton_active_set_actual_rates_;
+
+    /// The group active set's decided groups as exact target rows of the network
+    /// solve, with the limited wells on their shares at the rows' multipliers
+    /// (--network-solver=newton-hybrid).
+    bool network_newton_exact_group_targets_;
+
+    /// Relative tolerance on the inflow lines the Newton network solve used, at the
+    /// wells' re-solved operating points; above it the network is solved again.
+    Scalar network_newton_ipr_tolerance_;
+
+    /// Log how the Newton network solution and the wells' rates sit against the
+    /// group active set's decisions.
+    bool network_newton_check_;
+
+    /// Maximum Newton iterations in one simultaneous network solve.
+    int network_newton_max_iterations_;
+
+    /// End a network balance after the wells are re-solved at a converged
+    /// simultaneous solution, without a sub-iteration to confirm it.
+    bool network_newton_skip_confirmation_;
+
+    /// Newton network solve: group-controlled wells share their controlling
+    /// group's target, redistributed when some of them cannot deliver.
+    bool network_newton_group_rows_;
+
+    /// Full step only for trees whose solved pressures every flowing well lifts.
+    bool network_newton_safeguarded_step_;
+
+    /// Share of a node's flow its unlifted wells must carry before the
+    /// safeguard bounds the step.
+    Scalar network_newton_safeguard_share_;
+
+    /// Relative band around production rate targets for switching groups and
+    /// wells onto them, and for releasing groups from them; 0 off.
+    Scalar group_switch_tolerance_;
+
+    /// Check group controls only on rates from a balanced (or solved) network.
+    bool group_switch_on_balanced_network_;
+
+    /// The simultaneous production network solve decides which production
+    /// groups are on their rate targets and which wells on group control.
+    bool network_newton_group_active_set_;
+
+    /// Path prefix for writing network systems that fail to converge; empty off.
+    std::string network_dump_failures_;
+
+    bool network_autochoke_ = false;
+
+    int network_autochoke_bracket_samples_ = 300;
+
+    bool network_complementarity_ = false;
+
+    bool gaslift_network_response_ = false;
 
     /// Reservoir coupling: use loose (per-outer-iteration) master/slave network
     /// coupling instead of the default tight (per-sub-iteration) coupling.
@@ -478,6 +587,11 @@ public:
     BlackoilModelParameters();
 
     static void registerParameters();
+
+    /// Set the defaults of the network options that depend on --network-solver,
+    /// and check the network options given against each other. Call after the
+    /// command line is parsed. Returns an error message, empty if they are consistent.
+    static std::string applyNetworkSolverDefaults();
 };
 
 } // namespace Opm

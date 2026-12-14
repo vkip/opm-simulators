@@ -123,10 +123,13 @@ public:
     /// The THP the well's network node would have if the well produced the
     /// given rates (opm's signed active-phase rates), the rest of the network
     /// held fixed; nullopt where it cannot be evaluated. Unset for wells not
-    /// under a production network or when not needed.
+    /// under a production network or when the check is off.
     using NetworkThpFunction = std::function<std::optional<Scalar>(const std::vector<Scalar>&)>;
     void setNetworkThpFunction(NetworkThpFunction f) { network_thp_function_ = std::move(f); }
     bool hasNetworkThpFunction() const { return static_cast<bool>(network_thp_function_); }
+    /// The same evaluated down the branch chain only (no solved-network
+    /// response): exact in the well's own rate, for a search over it.
+    void setNetworkChainThpFunction(NetworkThpFunction f) { network_chain_thp_function_ = std::move(f); }
     /// The node pressure the well was re-opened at by --network-reopen-flowing-point.
     std::optional<Scalar> flowingReopenThp() const { return flowing_reopen_thp_; }
     std::optional<Scalar> getDynamicThpLimit() const;
@@ -203,6 +206,12 @@ public:
     //! Count every control switch of the well towards the limit on the number of
     //! well switches, also before NUPCOL iterations.
     void setLogAllControlSwitches(const bool value) { this->log_all_control_switches_ = value; }
+
+    //! The production network solve decides whether the well is held at its
+    //! group share (--network-newton-group-active-set); its own group
+    //! constraint checks are then skipped.
+    void setGroupControlDecidedByNetwork(const bool value) { this->group_control_by_network_ = value; }
+    bool groupControlDecidedByNetwork() const { return this->group_control_by_network_; }
 
     //! \param ws Well state
     //! \param simulationTime Simulation time
@@ -578,6 +587,7 @@ protected:
     Scalar wsolvent_;
     std::optional<Scalar> dynamic_thp_limit_;
     NetworkThpFunction network_thp_function_;
+    NetworkThpFunction network_chain_thp_function_;
     std::optional<Scalar> flowing_reopen_thp_;
 
     // recording the multiplier calculate from the keyword WINJMULT during the time step
@@ -606,6 +616,8 @@ protected:
     // the master exchanges network pressures with the slave, see
     // BlackoilWellModelRescoup::receiveMasterGroupNodePressuresFromMaster().
     bool log_all_control_switches_ = false;
+
+    bool group_control_by_network_ = false;
 
     bool changed_to_open_this_step_ = true;
 

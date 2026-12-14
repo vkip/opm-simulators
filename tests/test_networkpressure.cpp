@@ -55,6 +55,7 @@ struct MPIFixture
 BOOST_GLOBAL_FIXTURE(MPIFixture);
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
+#include <opm/input/eclipse/EclipseState/Phase.hpp>
 
 #include <opm/common/utility/TimeService.hpp>
 
@@ -82,6 +83,7 @@ BOOST_GLOBAL_FIXTURE(MPIFixture);
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <optional>
 #include <stdexcept>
@@ -269,7 +271,8 @@ struct MockWellModel
         struct MockGroupState
         {
             // Leaf rates in Sm3/day, phase order water, oil, gas. Tests may override
-            // these before running the computation.
+            // these before running the computation. Injection leaf rates are per network
+            // phase: the gas network sees only the gas rate, the water network only water.
             static inline std::vector<double> injection_rates_sm3_day {500.0, 0.0, 5000.0};
             static inline std::vector<double> production_rates_sm3_day {500.0, 500.0, 5000.0};
 
@@ -281,8 +284,10 @@ struct MockWellModel
             }
 
             bool has_production_rates(const std::string) const { return true; }
-            bool has_network_leaf_node_injection_rates(const std::string) const { return true; }
             bool has_network_leaf_node_production_rates(const std::string) const { return true; }
+            // Every phase's injection rate at the leaf; the VFP table picks the one
+            // its FLO type names, so it is not masked per network here.
+            bool has_network_leaf_node_injection_rates(const std::string) const { return true; }
             std::vector<double> network_leaf_node_injection_rates(const std::string) const
             {
                 return toSI(injection_rates_sm3_day);

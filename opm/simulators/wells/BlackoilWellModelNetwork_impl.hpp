@@ -27,6 +27,7 @@
 #ifndef OPM_BLACKOILWELLMODEL_NETWORK_HEADER_INCLUDED
 #include <config.h>
 #include <opm/simulators/wells/BlackoilWellModelNetwork.hpp>
+#include <opm/simulators/wells/WellHelpers.hpp>
 #endif
 
 #include <opm/common/TimingMacros.hpp>
@@ -42,6 +43,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -138,10 +140,7 @@ update(const bool mandatory_network_balance,
 
     const auto& comm = well_model_.simulator().vanguard().grid().comm();
 
-    const bool backpressure = well_model_.param().network_backpressure_operability_;
-    this->useBackpressure(backpressure || well_model_.param().network_reopen_flowing_point_,
-                          well_model_.param().network_backpressure_group_aware_);
-    if (backpressure) {
+    if (well_model_.param().network_backpressure_operability_) {
         // Let each producer under the production network see what its own rate
         // does to its node pressure, for its operability checks.
         const auto& prod_network = well_model_.schedule()[episodeIdx].network();
@@ -164,6 +163,7 @@ update(const bool mandatory_network_balance,
     if (this->shouldBalance(episodeIdx) || mandatory_network_balance) {
         OPM_TIMEBLOCK(BalanceNetwork);
         const double dt = well_model_.simulator().timeStepSize();
+        this->noteNetworkTimeStep(well_model_.simulator().time(), dt);
         // Calculate common THP for subsea manifold well group (item 3 of NODEPROP set to YES)
         const bool well_group_thp_updated = computeWellGroupThp(dt, deferred_logger);
         const int max_number_of_sub_iterations =
@@ -173,14 +173,99 @@ update(const bool mandatory_network_balance,
         const Scalar network_max_pressure_update =
             well_model_.param().network_max_pressure_update_in_bars_ * unit::barsa;
         const auto& secant_mode = well_model_.param().network_pressure_update_secant_;
+        if (secant_mode != "injection" && secant_mode != "all" && secant_mode != "none") {
+            OPM_DEFLOG_THROW(std::runtime_error,
+                             "Invalid value '" + secant_mode + "' for --network-pressure-update-secant; "
+                             "expected injection, all or none", deferred_logger);
+        }
+        const bool use_secant = secant_mode != "none";
+        const bool secant_production = secant_mode == "all";
+        // Only a deck with both a production and an injection network can have the
+        // producers re-solved here feed an injection group target in the same
+        // sub-iteration; nothing else pays for the extra group update.
+        const auto active_networks = details::activeNetworks(well_model_.schedule(), episodeIdx);
+        const auto has_domain = [&active_networks](const bool production)
+        {
+            return std::any_of(active_networks.begin(), active_networks.end(),
+                               [production](const auto& n)
+                               { return (n.domain == details::NetworkDomain::Production) == production; });
+        };
+        const bool refresh_group_data_between =
+            has_domain(/*production=*/true) && has_domain(/*production=*/false);
+        const auto& solver_mode = well_model_.param().network_solver_;
+        if (solver_mode != "fixedpoint" && solver_mode != "newton") {
+            OPM_DEFLOG_THROW(std::runtime_error,
+                             "Invalid value '" + solver_mode + "' for --network-solver; "
+                             "expected fixedpoint, newton or newton-hybrid", deferred_logger);
+        }
+        this->useNewtonSolver(solver_mode == "newton");
+        // A differenced Jacobian is too coarse for stiff wells (a tenth of a bar
+        // of drawdown): it fails where the assembled one converges, at a
+        // multiple of the cost.
+        this->useAnalyticJacobian(solver_mode == "newton");
+        this->useNetworkGroupControl(well_model_.param().network_group_control_);
+        this->useNetworkAutochoke(well_model_.param().network_autochoke_);
+        this->setNewtonMaxFailures(well_model_.param().network_newton_max_failures_);
+        this->setNewtonPinBlockers(well_model_.param().network_newton_pin_blockers_);
+        this->setNewtonMaxIterations(well_model_.param().network_newton_max_iterations_);
+        // The wells get the solved production pressures at once, so the BHP from
+        // the solution belongs to the THP they are given.
+        const bool bhp_resolve = solver_mode == "newton";
+        const bool skip_confirmation = solver_mode == "newton"
+            && well_model_.param().network_newton_skip_confirmation_;
+        this->useNetworkComplementarity(well_model_.param().network_complementarity_);
+        this->useNetworkGroupRows(well_model_.param().network_newton_group_rows_);
+        this->useNetworkSafeguardedStep(well_model_.param().network_newton_safeguarded_step_,
+                                        well_model_.param().network_newton_safeguard_share_);
+        this->useNewtonGroupActiveSet(solver_mode == "newton"
+                                      && well_model_.param().network_newton_group_active_set_);
+        this->useActiveSetActualRates(well_model_.param().network_newton_active_set_actual_rates_);
+        this->useNewtonExactTargets(well_model_.param().network_newton_exact_group_targets_);
+        this->useNewtonCheck(well_model_.param().network_newton_check_);
+        this->setGroupSwitchTolerance(well_model_.param().group_switch_tolerance_);
+        this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
+        this->useBackpressureGroupAware(well_model_.param().network_backpressure_group_aware_);
+        // Every rank solves the same system; one writes it.
+        this->dumpNetworkFailuresTo(well_model_.comm().rank() == 0
+                                    ? well_model_.param().network_dump_failures_ : std::string{});
+        if (solver_mode == "newton") {
+            // The simultaneous solve needs every well's rate response to its own
+            // bhp. That is the implicit IPR, which the well solve maintains only
+            // where its own control logic happens to need it -- never for
+            // injectors, and for producers only on some paths. Refresh it here
+            // for all of them, or a network solve arrives with a well it cannot
+            // linearise and hands the whole network back to the relaxed update.
+            for (const auto& well : well_model_) {
+                if (well->wellEcl().predictionMode()) {
+                    well->updateIPRImplicit(well_model_.simulator(),
+                                            well_model_.groupStateHelper(),
+                                            well_model_.wellState());
+                    // The tubing table's datum is not the well's reference
+                    // depth; the well's thp evaluation corrects for it and
+                    // the network system has to apply the same.
+                    const int table = well->wellEcl().vfp_table_number();
+                    Scalar dp = 0.0;
+                    if (table > 0) {
+                        const auto& vfp = well_model_.getVFPProperties();
+                        const Scalar datum = well->isInjector()
+                            ? vfp.getInj()->getTable(table).getDatumDepth()
+                            : vfp.getProd()->getTable(table).getDatumDepth();
+                        // wellhelpers::computeHydrostaticCorrection, inline.
+                        dp = well->refDensity() * well->gravity() * (datum - well->refDepth());
+                    }
+                    this->setWellVfpDp(well->name(), dp);
+                }
+            }
+        }
+
         bool more_network_sub_update = false;
         for (int i = 0; i < max_number_of_sub_iterations; i++) {
             const auto local_network_imbalance =
                 this->updatePressures(episodeIdx,
                                       network_pressure_update_damping_factor,
                                       network_max_pressure_update,
-                                      /*use_secant=*/secant_mode != "none",
-                                      /*secant_for_production=*/secant_mode == "all");
+                                      use_secant,
+                                      secant_production);
             network_imbalance = comm.max(local_network_imbalance);
             const auto& balance = well_model_.schedule()[episodeIdx].network_balance();
             constexpr Scalar relaxation_factor = 10.0;
@@ -200,47 +285,121 @@ update(const bool mandatory_network_balance,
                 break;
             }
 
-            for (const auto& well : well_model_) {
-                if (!well->wellEcl().predictionMode()) {
-                     continue;
-                }
-
-                const auto domain = details::domainForWell(*well);
-
-                if (!domain.has_value()) {
-                    continue;
-                }
-
-                const auto it = this->nodePressures(*domain).find(well->wellEcl().groupName());
-                if (it != this->nodePressures(*domain).end()) {
-                    well->prepareWellBeforeAssembling(well_model_.simulator(),
-                                                      dt,
-                                                      well_model_.groupStateHelper(),
-                                                      well_model_.wellState());
-                    // Option B: after re-solving at the current network THP, update
-                    // ws.well_potentials for injection wells.  The rate_less_than_potential
-                    // check in WellConstraints::activeInjectionConstraint compares current
-                    // injection rates against ws.well_potentials to decide whether switching
-                    // to THP mode would increase or decrease injection.  The potentials are
-                    // normally computed once per timestep at the static WCONINJE THP and are
-                    // stale during network iterations.  Refreshing them here (from the rate
-                    // the well just solved to under the current network THP) makes the check
-                    // accurate for subsequent outer iterations.
-                    if (well->isInjector()) {
-                        auto& ws = well_model_.wellState().well(well->indexOfWell());
-                        if (ws.injection_cmode == Well::InjectorCMode::THP) {
-                            const int np = well_model_.numPhases();
-                            for (int p = 0; p < np; ++p) {
-                                ws.well_potentials[p] =
-                                    std::max(Scalar{0.0}, ws.surface_rates[p]);
+            // Re-solve the producers before the injectors: an injection group target
+            // (GCONINJE VREP/REIN) is a function of the produced voidage, so the
+            // injectors must see this sub-iteration's production, not the previous
+            // one's. The intermediate group update is skipped when no injection
+            // network is active, which keeps production-only runs unchanged.
+            const auto resolve = [&](const bool injectors)
+            {
+                for (const auto& well : well_model_) {
+                    if (well->isInjector() != injectors || !well->wellEcl().predictionMode()) {
+                        continue;
+                    }
+                    const auto domain = details::domainForWell(*well);
+                    if (!domain.has_value()) {
+                        continue;
+                    }
+                    const auto it = this->nodePressures(*domain).find(well->wellEcl().groupName());
+                    if (it != this->nodePressures(*domain).end()) {
+                        // A THP producer the network solution has on its tubing is
+                        // solved at the solution's BHP: its THP control would
+                        // land there too (the system and the well model agree),
+                        // at more cost. The well solves after the balance
+                        // restore THP control.
+                        bool solved = false;
+                        if (bhp_resolve && well->isProducer()
+                            && well_model_.wellState().well(well->indexOfWell()).production_cmode
+                                   == Well::ProducerCMode::THP) {
+                            auto& ws = well_model_.wellState().well(well->indexOfWell());
+                            std::vector<Scalar> rates(ws.surface_rates.begin(), ws.surface_rates.end());
+                            Scalar bhp = ws.bhp;
+                            if (this->predictedWellState(well->name(), rates, bhp)) {
+                                solved = well->solveWellAtFixedBhp(well_model_.simulator(), dt, bhp,
+                                                                   well_model_.groupStateHelper(),
+                                                                   well_model_.wellState());
+                                ws.thp = well->getTHPConstraint(well_model_.summaryState());
+                            }
+                        }
+                        if (!solved) {
+                            well->prepareWellBeforeAssembling(well_model_.simulator(),
+                                                              dt,
+                                                              well_model_.groupStateHelper(),
+                                                              well_model_.wellState());
+                        }
+                        // Option B: after re-solving at the current network THP, update
+                        // ws.well_potentials for injection wells.  The rate_less_than_potential
+                        // check in WellConstraints::activeInjectionConstraint compares current
+                        // injection rates against ws.well_potentials to decide whether switching
+                        // to THP mode would increase or decrease injection.  The potentials are
+                        // normally computed once per timestep at the static WCONINJE THP and are
+                        // stale during network iterations.  Refreshing them here (from the rate
+                        // the well just solved to under the current network THP) makes the check
+                        // accurate for subsequent outer iterations.
+                        if (well->isInjector()) {
+                            auto& ws = well_model_.wellState().well(well->indexOfWell());
+                            if (ws.injection_cmode == Well::InjectorCMode::THP) {
+                                const int np = well_model_.numPhases();
+                                for (int p = 0; p < np; ++p) {
+                                    ws.well_potentials[p] =
+                                        std::max(Scalar{0.0}, ws.surface_rates[p]);
+                                }
                             }
                         }
                     }
                 }
+            };
+            resolve(/*injectors=*/false);
+            if (refresh_group_data_between) {
+                well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
             }
+            resolve(/*injectors=*/true);
             well_model_.updateAndCommunicateGroupData(episodeIdx, /*update_wellgrouptarget*/ true);
+            if (skip_confirmation && this->lastUpdateSolvedByNewton()) {
+                // The inflow lines the solve used, at the bhp the wells reached in
+                // their own solves: off by more than the tolerance, solve again
+                // with fresh ones rather than leave it to the next Newton iteration.
+                const Scalar ipr_tolerance = well_model_.param().network_newton_ipr_tolerance_;
+                if (ipr_tolerance > Scalar{0} && i + 1 < max_number_of_sub_iterations) {
+                    const Scalar mismatch = comm.max(this->productionIprMismatch());
+                    if (mismatch > ipr_tolerance) {
+                        if (comm.rank() == 0) {
+                            OpmLog::debug(fmt::format("Network: inflow lines off by {:.3g} at the re-solved "
+                                                      "wells (tolerance {:.3g}); solving the network again",
+                                                      mismatch, ipr_tolerance));
+                        }
+                        for (const auto& well : well_model_) {
+                            if (well->isProducer() && well->wellEcl().predictionMode()) {
+                                well->updateIPRImplicit(well_model_.simulator(),
+                                                        well_model_.groupStateHelper(),
+                                                        well_model_.wellState());
+                            }
+                        }
+                        continue;
+                    }
+                }
+                // The wells now sit at a converged simultaneous solution; what
+                // the re-solves left over is taken up by the next Newton
+                // iteration instead of another sub-iteration here.
+                more_network_sub_update = false;
+                network_imbalance = 0.0;
+                break;
+            }
         }
         more_network_update = more_network_sub_update || well_group_thp_updated;
+        if (solver_mode == "newton" && this->newton_check_) {
+            this->logActiveSetStateCheck(episodeIdx);
+        }
+        if (solver_mode == "newton" && comm.rank() == 0) {
+            const auto [solves, failed, seconds] = this->newtonSolveStats();
+            OpmLog::debug(fmt::format("Network: {} simultaneous production solves so far, "
+                                      "{} not converged, {:.2f} s", solves, failed, seconds));
+            if (this->newton_exact_targets_) {
+                const auto [fixed, rounds, fallbacks] = this->newtonFixedStats();
+                OpmLog::debug(fmt::format("Network: {} fixed-control solves so far, {} re-decided, "
+                                          "{} solved with switching instead", fixed, rounds, fallbacks));
+            }
+        }
     }
     return { more_network_update, network_imbalance };
 }
@@ -261,6 +420,16 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
     const Scalar thp_tolerance = balance.thp_tolerance();
 
     if (!network.active()) {
+        return false;
+    }
+
+    // With the simultaneous solve owning the choke nodes, the group thp is
+    // already in the group state and the search below would fight it. Read
+    // the parameters, not the flags: this runs before the flags are set on
+    // the first pass of a step, and one pass of the search is enough to
+    // register the group with a pressure nothing else will overwrite.
+    if (well_model_.param().network_solver_ == "newton"
+        && well_model_.param().network_autochoke_) {
         return false;
     }
 
@@ -400,7 +569,8 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                                                                      high1,
                                                                      appr_sol,
                                                                      0.0,
-                                                                     local_deferredLogger);
+                                                                     local_deferredLogger,
+                                                                     well_model_.param().network_autochoke_bracket_samples_);
                 min_thp = low1;
                 max_thp = high1;
                 range_initial = {min_thp, max_thp};
@@ -423,7 +593,8 @@ computeWellGroupThp(const double dt, DeferredLogger& local_deferredLogger)
                                                high,
                                                approximate_solution,
                                                tolerance1,
-                                               local_deferredLogger);
+                                               local_deferredLogger,
+                                               well_model_.param().network_autochoke_bracket_samples_);
 
                 if (approximate_solution.has_value()) {
                     autochoke_thp = *approximate_solution;

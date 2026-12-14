@@ -632,7 +632,13 @@ public:
     worstOffendingWell(const Group& group,
                        const Group::ProductionCMode& offended_control) const;
 
+    /// See --group-switch-tolerance: a production group or well goes on a rate
+    /// target only above (1 + tolerance) times it, and a group stays on its rate
+    /// target at the end of a time step while within (1 - tolerance) of it.
+    void setSwitchTolerance(const Scalar tolerance) { switch_tolerance_ = tolerance; }
+
 private:
+    Scalar switch_tolerance_ = 0.0;
 
     //! \brief Calculate group target by applying local rate adjustments and guide rate fractions through group hierarchy.
     //!
