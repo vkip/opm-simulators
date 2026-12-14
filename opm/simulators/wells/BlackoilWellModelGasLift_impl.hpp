@@ -145,6 +145,27 @@ maybeDoGasLiftOptimize(const Simulator& simulator,
 }
 
 template<typename TypeTag>
+bool
+BlackoilWellModelGasLift<TypeTag>::
+optimizationDue(const Simulator& simulator)
+{
+    const auto& glo = simulator.vanguard().schedule().glo(simulator.episodeIndex());
+    if (!glo.active()) {
+        return false;
+    }
+    const double simulation_time = simulator.time();
+    if (simulation_time != this->last_glift_opt_time_
+        && simulation_time < this->last_glift_opt_time_ + glo.min_wait()) {
+        return false;
+    }
+    this->last_glift_opt_time_ = simulation_time;
+    const auto& iterCtx = simulator.problem().iterationContext();
+    return glo.all_newton()
+        ? iterCtx.withinNupcol(simulator.vanguard().schedule()[simulator.episodeIndex()].nupcol())
+        : iterCtx.iteration() == 1;
+}
+
+template<typename TypeTag>
 void
 BlackoilWellModelGasLift<TypeTag>::
 gasLiftOptimizationStage1(const Simulator& simulator,

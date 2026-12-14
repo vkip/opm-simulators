@@ -1764,6 +1764,22 @@ namespace Opm
     }
 
     template<typename TypeTag>
+    void
+    WellInterface<TypeTag>::
+    implicitIprFromConnections(const Simulator& simulator,
+                               WellStateType& well_state,
+                               DeferredLogger& deferred_logger) const
+    {
+        this->updateIPR(simulator, deferred_logger);
+        auto& ws = well_state.well(this->index_of_well_);
+        for (int comp_idx = 0; comp_idx < static_cast<int>(FluidSystem::numActivePhases()); ++comp_idx) {
+            const int idx = FluidSystem::activeCompToActivePhaseIdx(comp_idx);
+            ws.implicit_ipr_a[idx] = this->ipr_a_[comp_idx];
+            ws.implicit_ipr_b[idx] = this->ipr_b_[comp_idx];
+        }
+    }
+
+    template<typename TypeTag>
     bool
     WellInterface<TypeTag>::
     underProductionNetwork(const Simulator& simulator) const

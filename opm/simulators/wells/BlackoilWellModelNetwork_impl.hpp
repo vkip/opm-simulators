@@ -224,6 +224,7 @@ update(const bool mandatory_network_balance,
         this->useNewtonCheck(well_model_.param().network_newton_check_);
         this->setGroupSwitchTolerance(well_model_.param().group_switch_tolerance_);
         this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
+        this->useGasLiftNetworkOptimizer(well_model_.param().gaslift_network_optimizer_);
         this->useBackpressureGroupAware(well_model_.param().network_backpressure_group_aware_);
         // Every rank solves the same system; one writes it.
         this->dumpNetworkFailuresTo(well_model_.comm().rank() == 0
@@ -235,11 +236,22 @@ update(const bool mandatory_network_balance,
             // injectors, and for producers only on some paths. Refresh it here
             // for all of them, or a network solve arrives with a well it cannot
             // linearise and hands the whole network back to the relaxed update.
+            const auto& glo = well_model_.schedule().glo(episodeIdx);
             for (const auto& well : well_model_) {
                 if (well->wellEcl().predictionMode()) {
                     well->updateIPRImplicit(well_model_.simulator(),
                                             well_model_.groupStateHelper(),
                                             well_model_.wellState());
+                    // --gas-lift-network-optimizer revives lifted wells that do
+                    // not flow; their implicit inflow is linearised at no flow.
+                    if (this->gasLiftNetworkOptimizer() && well->isProducer()
+                        && glo.has_well(well->name())) {
+                        const auto& rates = well_model_.wellState().well(well->indexOfWell()).surface_rates;
+                        if (std::all_of(rates.begin(), rates.end(), [](const Scalar q) { return q == Scalar{0}; })) {
+                            well->implicitIprFromConnections(well_model_.simulator(), well_model_.wellState(),
+                                                             deferred_logger);
+                        }
+                    }
                     // The tubing table's datum is not the well's reference
                     // depth; the well's thp evaluation corrects for it and
                     // the network system has to apply the same.

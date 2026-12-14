@@ -69,6 +69,7 @@
 #include <opm/simulators/wells/VFPInjProperties.hpp>
 #include <opm/simulators/wells/VFPProdProperties.hpp>
 #include <opm/simulators/wells/network/NetworkNodePressureUpdater.hpp>
+#include <opm/simulators/wells/network/NetworkGasLift.hpp>
 #include <opm/simulators/wells/network/NetworkInjectionSystem.hpp>
 #include <opm/simulators/wells/network/NetworkProductionSystem.hpp>
 
@@ -3564,6 +3565,92 @@ BOOST_AUTO_TEST_CASE(gas_lift_gradients)
             }
             show(fmt::format("exhaustive 0..{} incr.", K), best_alq, solves - before);
         }
+    }
+}
+
+// NetworkSolve::optimizeGasLift() on dumped systems: every well with a tubing
+// table optimised, OPM_GLIFT_INC/MAX/ECO/CAP as above (the cap on all of them
+// together), OPM_GLIFT_WEIGHT the oil weight (1). Prints the solution it starts
+// from and what it did.
+BOOST_AUTO_TEST_CASE(gas_lift_optimizer)
+{
+    const char* list = std::getenv("OPM_GLIFT_DUMPS");
+    const char* inc = std::getenv("OPM_VFP_INCLUDE");
+    if (list == nullptr || inc == nullptr) {
+        BOOST_TEST_MESSAGE("OPM_GLIFT_DUMPS / OPM_VFP_INCLUDE not set, nothing to optimise");
+        return;
+    }
+    using Sys = NetworkSolve::ProductionSystem<double>;
+    std::deque<VFPProdTable> tables;
+    VFPProdProperties<double> props;
+    const UnitSystem units{};
+    loadDumpTables(inc, tables, props, units);
+    auto env = [](const char* name, const double fallback) {
+        const char* v = std::getenv(name);
+        return v ? std::atof(v) : fallback;
+    };
+    const double day = 86400.0;
+    const double delta = env("OPM_GLIFT_INC", 12500.0) / day;
+    const double max_alq = env("OPM_GLIFT_MAX", 150000.0) / day;
+    const double cap = env("OPM_GLIFT_CAP", -1.0);
+    const NetworkSolve::Parameters<double> params{1e-2, 50, 8};
+    std::istringstream names(list);
+    for (std::string file; std::getline(names, file, ':');) {
+        if (file.empty()) { continue; }
+        std::ifstream in(file);
+        std::string head;
+        std::getline(in, head);
+        auto [sys, guess] = NetworkSolve::readProduction<double>(in, props, units);
+        sys.setAnalyticJacobian(true);
+        sys.finish();
+        auto base = sys;
+        const auto rb = NetworkSolve::solve(base, guess, params, NetworkSolve::FullStep{});
+        std::string wells;
+        for (int w = 0; w < base.numWells(); ++w) {
+            const auto& well = base.wells()[w];
+            const double p = well.node == 0 ? base.terminalPressure()
+                           : (rb.converged ? rb.node_pressure[well.node] : guess[well.node]);
+            wells += fmt::format(" {}[{}{}] q {:.1f} lim {:.1f} alq {:.0f} p {:.2f} pot {:.1f};", well.name,
+                                 base.controlLetter(w), well.pinned ? "/pin" : "",
+                                 rb.converged ? rb.well_phase_rates[w][1] * day : -1.0,
+                                 well.oil_rate_limit * day, well.alq * day, p / unit::barsa,
+                                 base.thpPotential(well, p) * day);
+        }
+        std::cout << std::filesystem::path(file).filename().string() << ": base "
+                  << (rb.converged ? "converged" : "FAILED") << wells << '\n';
+        std::vector<NetworkSolve::GasLiftWell<double>> lifted;
+        NetworkSolve::GasLiftSettings<double> settings;
+        settings.eco_gradient = env("OPM_GLIFT_ECO", 5e-3);
+        settings.oil_weight.assign(sys.numWells(), env("OPM_GLIFT_WEIGHT", 1.0));
+        settings.gas_weight.assign(sys.numWells(), 0.0);
+        NetworkSolve::GasLiftGroup<double> all;
+        all.name = "ALL";
+        all.max_lift = cap > 0.0 ? cap / day : -1.0;
+        for (int w = 0; w < sys.numWells(); ++w) {
+            if (Sys::hasTubing(sys.wells()[w])) {
+                lifted.push_back({w, delta, 0.0, max_alq});
+                all.wells.push_back(w);
+            }
+        }
+        std::vector<NetworkSolve::GasLiftGroup<double>> groups;
+        if (cap > 0.0) { groups.push_back(all); }
+        if (const double orat = env("OPM_GLIFT_ORAT", -1.0); orat > 0.0) {
+            NetworkSolve::GasLiftRateLimit<double> limit;
+            limit.target[0] = orat / day;
+            for (int w = 0; w < sys.numWells(); ++w) { limit.wells.push_back(w); }
+            settings.rate_limits.push_back(limit);
+        }
+        const auto out = NetworkSolve::optimizeGasLift(sys, guess, params, lifted, groups, settings);
+        std::string alq;
+        for (std::size_t i = 0; i < lifted.size(); ++i) {
+            alq += fmt::format(" {} {:.0f}", sys.wells()[lifted[i].well].name, out.alq[i] * day);
+        }
+        std::cout << "   optimised: " << (out.solved ? "" : "NOT SOLVED ")
+                  << fmt::format("value {:.2f} -> {:.2f}, oil {:.2f} -> {:.2f}, lift {:.0f} -> {:.0f}; "
+                                 "{} moves, {} undone, {} solves, {} trials; alq{}\n   log:{}\n",
+                                 out.value_before * day, out.value_after * day, out.oil_before * day,
+                                 out.oil_after * day, out.lift_before * day, out.lift_after * day,
+                                 out.moves, out.undone, out.solves, out.trials, alq, out.log);
     }
 }
 

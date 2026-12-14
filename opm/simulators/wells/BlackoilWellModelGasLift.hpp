@@ -130,6 +130,11 @@ public:
                                 GroupState<Scalar>& groupState,
                                 DeferredLogger& deferred_logger);
 
+    /// Whether the optimiser acts in this call, as maybeDoGasLiftOptimize()
+    /// decides it: LIFTOPT item 3's interval has passed (the time is recorded)
+    /// and the Newton iteration is one item 4 allows.
+    bool optimizationDue(const Simulator& simulator);
+
 private:
     void gasLiftOptimizationStage1(const Simulator& simulator,
                                    const std::vector<WellInterfacePtr>& well_container,

@@ -1606,13 +1606,27 @@ namespace Opm {
                                                mandatory_network_balance);
                 Dune::Timer gliftTimer;
                 gliftTimer.start();
-                alq_updated = gaslift_.maybeDoGasLiftOptimize(simulator_,
-                                                          well_container_,
-                                                          this->network_.nodePressures(),
-                                                          updatePotentials,
-                                                          this->wellState(),
-                                                          this->groupState(),
-                                                          local_deferredLogger);
+                std::optional<bool> on_network;
+                // Only on a network balanced in this pass: past the balancing
+                // window the trees are an earlier iteration's, and the well
+                // model's optimiser follows the wells from there.
+                static const bool stale_skip = [] {
+                    const char* v = std::getenv("OPM_GLIFT_STALE");
+                    return v != nullptr && std::string(v) == "skip";
+                }();
+                if (this->param_.gaslift_network_optimizer_ && this->network_.usesNewtonSolver()
+                    && (updatePotentials || stale_skip)) {
+                    on_network = updatePotentials ? this->optimizeGasLiftOnNetwork_() : std::optional<bool>{false};
+                }
+                alq_updated = on_network.has_value()
+                    ? *on_network
+                    : gaslift_.maybeDoGasLiftOptimize(simulator_,
+                                                      well_container_,
+                                                      this->network_.nodePressures(),
+                                                      updatePotentials,
+                                                      this->wellState(),
+                                                      this->groupState(),
+                                                      local_deferredLogger);
                 // only account for the time when gas lift optimization is in use
                 if (this->schedule().glo(reportStepIdx).active()) {
                     last_report_.gaslift_time += gliftTimer.stop();
@@ -1662,6 +1676,61 @@ namespace Opm {
         }
 
         return {well_group_control_changed, more_network_update, network_imbalance};
+    }
+
+    template<typename TypeTag>
+    std::optional<bool>
+    BlackoilWellModel<TypeTag>::
+    optimizeGasLiftOnNetwork_()
+    {
+        OPM_TIMEFUNCTION();
+        const int reportStepIdx = simulator_.episodeIndex();
+        const auto& glo = this->schedule().glo(reportStepIdx);
+        if (!glo.active()) {
+            return false;
+        }
+        if (!gaslift_.optimizationDue(simulator_)) {
+            return false;
+        }
+        const auto decision = this->network_.optimizeGasLift(reportStepIdx);
+        if (!decision.has_value()) {
+            return std::nullopt;
+        }
+        int changed = 0;
+        const auto& pu = this->phaseUsage();
+        for (const auto& well : well_container_) {
+            if (!well->isProducer() || !glo.has_well(well->name())) {
+                continue;
+            }
+            auto& ws = this->wellState().well(well->indexOfWell());
+            const auto& gw = glo.well(well->name());
+            Scalar alq = ws.alq_state.get();
+            if (!gw.use_glo()) {
+                // WLIFTOPT item 2 NO: item 3 is the lift gas, if given.
+                if (gw.max_rate().has_value()) {
+                    alq = static_cast<Scalar>(*gw.max_rate());
+                }
+            } else if (const auto it = decision->alq.find(well->name()); it != decision->alq.end()) {
+                alq = it->second;
+            }
+            if (alq == ws.alq_state.get()) {
+                continue;
+            }
+            ws.alq_state.set(alq);
+            ++changed;
+            if (const auto pot = decision->potential.find(well->name()); pot != decision->potential.end()) {
+                // As the well model's optimiser leaves them: the rates at the new lift gas.
+                const std::array<int, 3> canon{IndexTraits::waterPhaseIdx, IndexTraits::oilPhaseIdx,
+                                               IndexTraits::gasPhaseIdx};
+                for (int ph = 0; ph < 3; ++ph) {
+                    const int pos = pu.canonicalToActivePhaseIdx(canon[ph]);
+                    if (pos >= 0 && pos < static_cast<int>(ws.well_potentials.size())) {
+                        ws.well_potentials[pos] = pot->second[ph];
+                    }
+                }
+            }
+        }
+        return this->comm().sum(changed) > 0;
     }
 
     template<typename TypeTag>

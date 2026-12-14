@@ -1495,6 +1495,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/wells/WGState.hpp
   opm/simulators/wells/network/NetworkInjectionSystem.hpp
   opm/simulators/wells/network/NetworkNodePressureUpdater.hpp
+  opm/simulators/wells/network/NetworkGasLift.hpp
   opm/simulators/wells/network/NetworkProductionSystem.hpp
   opm/simulators/wells/network/NetworkSolve.hpp
   opm/simulators/wells/rescoup/RescoupProxy.hpp

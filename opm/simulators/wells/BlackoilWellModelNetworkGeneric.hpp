@@ -350,6 +350,22 @@ public:
     /// See --network-backpressure-group-aware.
     void useBackpressureGroupAware(const bool on) { backpressure_group_aware_ = on; }
     bool gasLiftNetworkResponse() const { return gaslift_network_response_; }
+    /// See --gas-lift-network-optimizer.
+    void useGasLiftNetworkOptimizer(const bool on) { gaslift_network_optimizer_ = on; }
+    bool gasLiftNetworkOptimizer() const { return gaslift_network_optimizer_; }
+
+    /// The lift gas the network optimiser gives each optimised well of the
+    /// trees the last pressure update solved, and the well's potential
+    /// (water, oil, gas; production positive) where its lift gas changed.
+    struct GasLiftDecision
+    {
+        std::map<std::string, Scalar> alq;
+        std::map<std::string, std::array<Scalar, 3>> potential;
+    };
+    /// nullopt if an open optimised well hangs off no tree the last pressure
+    /// update solved, or a tree's solve does not reproduce: the well model's
+    /// optimiser then takes the call. The same on every rank. Collective.
+    std::optional<GasLiftDecision> optimizeGasLift(int reportStepIdx) const;
 
     /// What a well would produce, and at what bhp, with its lift gas set to
     /// alq -- with every node pressure responding. Water, oil, gas, bhp, all
@@ -528,6 +544,9 @@ protected:
         std::map<std::string, Scalar> secant;
         /// --network-newton-group-active-set: what this solve decided.
         std::optional<GroupActiveSet> active_set;
+        /// --gas-lift-network-optimizer: optimised open wells at zero rate,
+        /// left out of the system, shut, for the optimiser to revive.
+        std::vector<typename NetworkSolve::ProductionSystem<Scalar>::Well> idle_glo;
     };
     mutable std::map<std::string, SolvedTree> last_production_solve_;
     /// The change of \p leaf's pressure when \p delta (network-weighted, by
@@ -593,6 +612,7 @@ public:
     }
 protected:
     bool gaslift_network_response_ = false;
+    bool gaslift_network_optimizer_ = false;
     bool backpressure_group_aware_ = false;
     std::string network_dump_prefix_;
     mutable int network_dumps_written_ = 0;

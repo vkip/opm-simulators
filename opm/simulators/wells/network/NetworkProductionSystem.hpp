@@ -477,6 +477,9 @@ public:
             if (wells_[w].pool >= 0) {
                 controls_[w] = Control::Pool;
             }
+            if (wells_[w].shut) {
+                controls_[w] = Control::Shut;
+            }
         }
         pool_scale_.assign(pools_.size(), Scalar{0});
         for (int k = 0; k < numPools(); ++k) {
@@ -988,6 +991,11 @@ public:
                 controls_[w] = Control::OilRate;
                 continue;
             }
+            if (well.shut) {
+                changed |= (controls_[w] != Control::Shut);
+                controls_[w] = Control::Shut;
+                continue;
+            }
             // A bhp limit at or above the shut-in pressure produces nothing;
             // the Bhp row would sit the well there and report injection.
             if (!(ipr(well, well.cp, well.bhp_limit) > Scalar{0})) {
@@ -1201,6 +1209,55 @@ public:
         if (wells_[w].node_adds_lift_gas) {
             wells_[w].lift_gas = alq;
         }
+    }
+
+    /// The rows that giving well w the lift gas alq changes at state x, and by
+    /// how much, with every control as it is: its tubing row (on thp, a tie or
+    /// the complementarity row) and its node's gas balance if the node adds
+    /// the well's lift gas. Scaled as residual() scales them.
+    std::vector<std::pair<int, Scalar>> alqResidualChange(const State& x, const int w, const Scalar alq) const
+    {
+        std::vector<std::pair<int, Scalar>> out;
+        const auto& well = wells_[w];
+        const int nodes = numNodes();
+        const int row = 4 * nodes + NP * numWells() + w;
+        const Scalar p = well.node == 0 ? terminal_pressure_ : x[pIdx(well.node)];
+        const Scalar bhp = x[bhpIdx(w)];
+        std::array<Scalar, NP> q{}, qp{};
+        for (int ph = 0; ph < NP; ++ph) {
+            q[ph] = x[qwIdx(w, ph)];
+            qp[ph] = std::max(q[ph], Scalar{0});
+        }
+        const auto slack = [&](const std::array<Scalar, NP>& rates, const Scalar a) {
+            return (bhp - (tableBhp(well.vfp_table, p, rates, a) - well.vfp_dp)) / pressure_scale_;
+        };
+        switch (controls_[w]) {
+        case Control::Thp:
+            out.emplace_back(row, slack(q, alq) - slack(q, well.alq));
+            break;
+        case Control::Tied: {
+            const Scalar r = (well.oil_rate_limit - q[well.cp]) / rate_scale_;
+            out.emplace_back(row, fb(r, slack(q, alq)) - fb(r, slack(q, well.alq)));
+            break;
+        }
+        case Control::Cmpl: {
+            if (cmplDead(w, p)) {
+                break;
+            }
+            const Scalar r = (well.oil_rate_limit > Scalar{0})
+                ? (well.oil_rate_limit - q[well.cp]) / rate_scale_ : Scalar{1e6};
+            const Scalar c = (bhp - well.bhp_limit) / pressure_scale_;
+            out.emplace_back(row, fb(fb(r, slack(qp, alq)), c) - fb(fb(r, slack(qp, well.alq)), c));
+            break;
+        }
+        default:
+            break;
+        }
+        if (well.node_adds_lift_gas && well.node > 0) {
+            out.emplace_back(nodes + NP * (well.node - 1) + 2,
+                             -well.efficiency * (alq - well.lift_gas) / rate_scale_);
+        }
+        return out;
     }
 
     /// What a well could flow at node pressure p, ignoring its own rate limit

@@ -695,6 +695,11 @@ template<class Scalar> class WellContributions;
                                                                         const double dt,
                                                                         DeferredLogger& local_deferredLogger);
 
+            /// --gas-lift-network-optimizer: the lift gas of the optimised
+            /// wells from the solved network; nullopt where the well model's
+            /// optimiser has to take the call, else whether any alq changed.
+            std::optional<bool> optimizeGasLiftOnNetwork_();
+
             /// Update rank's notion of intersecting wells and their
             /// associate solution variables.
             ///

@@ -537,6 +537,13 @@ public:
                                    const GroupStateHelperType& groupStateHelper,
                                    WellStateType& well_state) = 0;
 
+    /// The inflow from the connections' mobilities (updateIPR()) in the well
+    /// state's implicit IPR: a well at zero rate has no implicit one worth
+    /// the name, its rates being linearised where nothing flows.
+    void implicitIprFromConnections(const Simulator& simulator,
+                                    WellStateType& well_state,
+                                    DeferredLogger& deferred_logger) const;
+
     static constexpr int numResDofs = Indices::numEq;
     static constexpr int numWellDofs = numResDofs + 1;  // NB will fail for for thermal for now
     using BMatrix = Opm::BCRSMatrix<Dune::FieldMatrix<Scalar, numWellDofs, numResDofs>>;
