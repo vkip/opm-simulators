@@ -3354,6 +3354,220 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
 }
 
 
+// Gas lift analysis on dumped production systems. Per well with tubing, the oil
+// gained per unit lift gas for one increment, three ways: the well's potential
+// at the node pressure of the solve (fixed thp, as the well-solve oracle), its
+// potential at the node pressure of a re-solve with the increment (as
+// --gas-lift-network-response), and the change of the whole tree's oil in that
+// re-solve. With OPM_GLIFT_ALLOCATE, a stage-1-like allocation from zero lift
+// gas with each of the three, a best-first allocation on the tree's oil and an
+// exhaustive search over the increments, all scored by the tree's oil.
+// OPM_GLIFT_DUMPS: dump files (':'-separated); OPM_GLIFT_INC, OPM_GLIFT_MAX in
+// sm3/d (12500, 150000); OPM_GLIFT_ECO the economic gradient (5e-3).
+BOOST_AUTO_TEST_CASE(gas_lift_gradients)
+{
+    const char* list = std::getenv("OPM_GLIFT_DUMPS");
+    const char* inc = std::getenv("OPM_VFP_INCLUDE");
+    if (list == nullptr || inc == nullptr) {
+        BOOST_TEST_MESSAGE("OPM_GLIFT_DUMPS / OPM_VFP_INCLUDE not set, nothing to analyse");
+        return;
+    }
+    using Sys = NetworkSolve::ProductionSystem<double>;
+    std::deque<VFPProdTable> tables;
+    VFPProdProperties<double> props;
+    const UnitSystem units{};
+    loadDumpTables(inc, tables, props, units);
+    auto env = [](const char* name, const double fallback) {
+        const char* v = std::getenv(name);
+        return v ? std::atof(v) : fallback;
+    };
+    const double day = 86400.0;
+    const double delta = env("OPM_GLIFT_INC", 12500.0) / day;
+    const double max_alq = env("OPM_GLIFT_MAX", 150000.0) / day;
+    const double eco = env("OPM_GLIFT_ECO", 5e-3);
+    const double cap = env("OPM_GLIFT_CAP", 1e12) / day;
+    const bool allocate = std::getenv("OPM_GLIFT_ALLOCATE") != nullptr;
+    const NetworkSolve::Parameters<double> params{1e-2, 50, 8};
+    int solves = 0;
+    auto solve = [&](Sys& s, const std::vector<double>& guess) {
+        ++solves;
+        return NetworkSolve::solve(s, guess, params, NetworkSolve::FullStep{});
+    };
+    auto treeOil = [](const NetworkSolve::Result<double>& r) {
+        double t = 0.0;
+        for (const auto& q : r.well_phase_rates) { t += q[1]; }
+        return t;
+    };
+    auto nodeP = [](const Sys& s, const NetworkSolve::Result<double>& r, const int node) {
+        return node == 0 ? s.terminalPressure() : r.node_pressure[node];
+    };
+    auto potOil = [](const Sys& s, const int w, const double p) {
+        const auto pot = s.potentialAt(w, p);
+        const double limit = s.wells()[w].oil_rate_limit;
+        const double q = pot ? (*pot)[1] : 0.0;
+        return limit > 0.0 ? std::min(q, limit) : q;
+    };
+    auto lifted = [](const Sys& s, const int w) {
+        const auto& well = s.wells()[w];
+        return Sys::hasTubing(well) && well.ipr_b[well.cp] < 0.0 && !well.shut;
+    };
+
+    std::istringstream names(list);
+    for (std::string file; std::getline(names, file, ':');) {
+        if (file.empty()) { continue; }
+        std::ifstream in(file);
+        std::string head;
+        std::getline(in, head);
+        auto [sys, guess] = NetworkSolve::readProduction<double>(in, props, units);
+        sys.setAnalyticJacobian(true);
+        const auto rb = solve(sys, guess);
+        if (!rb.converged) {
+            BOOST_TEST_MESSAGE(std::filesystem::path(file).filename().string() << ": base solve failed");
+            continue;
+        }
+        std::string out = fmt::format("{}: tree oil {:.1f}, node p", std::filesystem::path(file).filename().string(),
+                                      treeOil(rb) * day);
+        for (int n = 1; n <= sys.numNodes(); ++n) {
+            out += fmt::format(" {} {:.2f}", sys.nodes()[n].name, rb.node_pressure[n] * 1e-5);
+        }
+        for (int w = 0; w < sys.numWells(); ++w) {
+            if (!lifted(sys, w)) { continue; }
+            const auto& well = sys.wells()[w];
+            const double pb = nodeP(sys, rb, well.node);
+            const double potb = potOil(sys, w, pb);
+            Sys trial = sys;
+            trial.setWellAlq(w, well.alq + delta);
+            const double g_fixed = (potOil(trial, w, pb) - potb) / delta;
+            const auto rt = solve(trial, rb.node_pressure);
+            if (!rt.converged) {
+                out += fmt::format("\n  {:<6} [{}] alq {:6.0f}: trial solve failed", well.name, sys.controlLetter(w),
+                                   well.alq * day);
+                continue;
+            }
+            const double pt = nodeP(trial, rt, well.node);
+            const double g_own = (potOil(trial, w, pt) - potb) / delta;
+            const double g_rate = (rt.well_phase_rates[w][1] - rb.well_phase_rates[w][1]) / delta;
+            const double g_tree = (treeOil(rt) - treeOil(rb)) / delta;
+            out += fmt::format("\n  {:<6} [{}] alq {:6.0f} limit {:6.0f} q {:7.1f} pot {:7.1f} | grad fixed {:+.4f} "
+                               "own {:+.4f} own-rate {:+.4f} tree {:+.4f} | node dp {:+.3f} bar",
+                               well.name, sys.controlLetter(w), well.alq * day, well.oil_rate_limit * day,
+                               rb.well_phase_rates[w][1] * day, potb * day, g_fixed, g_own, g_rate, g_tree,
+                               (pt - pb) * 1e-5);
+        }
+        BOOST_TEST_MESSAGE(out);
+        if (!allocate) { continue; }
+
+        // The free producers, all from zero lift gas; each allocation is scored
+        // by the tree's oil at its end.
+        std::vector<int> lw;
+        for (int w = 0; w < sys.numWells(); ++w) {
+            if (lifted(sys, w)) { lw.push_back(w); }
+        }
+        Sys zero = sys;
+        for (const int w : lw) { zero.setWellAlq(w, 0.0); }
+        auto score = [&](const std::vector<double>& alq, double& oil) {
+            Sys s = zero;
+            for (std::size_t k = 0; k < lw.size(); ++k) { s.setWellAlq(lw[k], alq[k]); }
+            const auto r = solve(s, rb.node_pressure);
+            oil = r.converged ? treeOil(r) : -1.0;
+            return r.converged;
+        };
+        auto show = [&](const std::string& what, const std::vector<double>& alq, const int used) {
+            double oil = 0.0;
+            score(alq, oil);
+            std::string a;
+            for (std::size_t k = 0; k < lw.size(); ++k) {
+                a += fmt::format(" {}={:.0f}", sys.wells()[lw[k]].name, alq[k] * day);
+            }
+            BOOST_TEST_MESSAGE(fmt::format("    {:<22} tree oil {:8.1f}  lift gas {:7.0f} ({} solves):{}", what,
+                                           oil * day, std::accumulate(alq.begin(), alq.end(), 0.0) * day, used, a));
+        };
+        // Stage-1-like: each well in turn, more lift gas while its gradient is
+        // above the economic one; passes repeated until nothing moves.
+        for (const int model : {0, 1, 2}) {
+            const int before = solves;
+            std::vector<double> alq(lw.size(), 0.0);
+            Sys s = zero;
+            auto r = solve(s, rb.node_pressure);
+            for (int pass = 0; pass < 6 && r.converged; ++pass) {
+                bool moved = false;
+                for (std::size_t k = 0; k < lw.size(); ++k) {
+                    const int w = lw[k];
+                    while (alq[k] + delta <= max_alq + 1e-12
+                           && std::accumulate(alq.begin(), alq.end(), 0.0) + delta <= cap + 1e-12) {
+                        const double pb = nodeP(s, r, s.wells()[w].node);
+                        Sys t = s;
+                        t.setWellAlq(w, alq[k] + delta);
+                        const auto rt = solve(t, r.node_pressure);
+                        if (!rt.converged) { break; }
+                        const double g = model == 0 ? (potOil(t, w, pb) - potOil(s, w, pb)) / delta
+                                       : model == 1 ? (potOil(t, w, nodeP(t, rt, s.wells()[w].node)) - potOil(s, w, pb)) / delta
+                                                    : (treeOil(rt) - treeOil(r)) / delta;
+                        if (!(g > eco)) { break; }
+                        alq[k] += delta;
+                        s = t;
+                        r = rt;
+                        moved = true;
+                    }
+                }
+                if (!moved) { break; }
+            }
+            show(model == 0 ? "stage 1, fixed thp" : model == 1 ? "stage 1, own response" : "stage 1, tree oil",
+                 alq, solves - before);
+        }
+        // Best-first on the tree's oil: the increment that gains most, while
+        // it gains more than the economic gradient.
+        {
+            const int before = solves;
+            std::vector<double> alq(lw.size(), 0.0);
+            double cur = 0.0;
+            score(alq, cur);
+            for (int step = 0; step < 200; ++step) {
+                if (std::accumulate(alq.begin(), alq.end(), 0.0) + delta > cap + 1e-12) { break; }
+                int best = -1;
+                double best_oil = cur;
+                for (std::size_t k = 0; k < lw.size(); ++k) {
+                    if (alq[k] + delta > max_alq + 1e-12) { continue; }
+                    auto a = alq;
+                    a[k] += delta;
+                    double o = 0.0;
+                    if (score(a, o) && (o - cur) / delta > eco && o > best_oil) {
+                        best = static_cast<int>(k);
+                        best_oil = o;
+                    }
+                }
+                if (best < 0) { break; }
+                alq[best] += delta;
+                cur = best_oil;
+            }
+            show("best-first, tree oil", alq, solves - before);
+        }
+        // Exhaustive over 0..K increments per well, the economic gradient as a
+        // price on the lift gas.
+        {
+            const int before = solves;
+            const int K = std::min(8, static_cast<int>(std::floor(max_alq / delta + 1e-9)));
+            std::vector<int> lvl(lw.size(), 0);
+            std::vector<double> best_alq(lw.size(), 0.0);
+            double best_val = -1e300;
+            while (true) {
+                std::vector<double> alq(lw.size());
+                for (std::size_t k = 0; k < lw.size(); ++k) { alq[k] = lvl[k] * delta; }
+                double o = 0.0;
+                if (std::accumulate(alq.begin(), alq.end(), 0.0) <= cap + 1e-12 && score(alq, o)) {
+                    const double val = o - eco * std::accumulate(alq.begin(), alq.end(), 0.0);
+                    if (val > best_val) { best_val = val; best_alq = alq; }
+                }
+                std::size_t k = 0;
+                while (k < lvl.size() && ++lvl[k] > K) { lvl[k] = 0; ++k; }
+                if (k == lvl.size()) { break; }
+            }
+            show(fmt::format("exhaustive 0..{} incr.", K), best_alq, solves - before);
+        }
+    }
+}
+
+
 // Trace one dumped production system iteration by iteration, as solve() with the
 // full step runs it: the worst residual row, the largest step, the active set and
 // where the assembled Jacobian disagrees with differences. OPM_NETWORK_TRACE_PROD
