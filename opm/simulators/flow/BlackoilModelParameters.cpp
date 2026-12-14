@@ -186,6 +186,7 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_autochoke_ = Parameters::Get<Parameters::NetworkAutochoke>();
     network_autochoke_bracket_samples_ = Parameters::Get<Parameters::NetworkAutochokeBracketSamples>();
     network_complementarity_ = Parameters::Get<Parameters::NetworkComplementarity>();
+    network_count_reopens_ = Parameters::Get<Parameters::NetworkCountReopens>();
     gaslift_network_response_ = Parameters::Get<Parameters::GasLiftNetworkResponse>();
     network_dump_failures_ = Parameters::Get<Parameters::NetworkDumpFailures>();
     local_domains_ordering_ = domainOrderingMeasureFromString(Parameters::Get<Parameters::LocalDomainsOrderingMeasure>());
@@ -489,6 +490,9 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Close each production well's own limits -- rate, tubing, bhp -- with one complementarity "
          "row in the simultaneous network solve instead of an active set, so nothing switches "
          "(Newton network solvers only).");
+    Parameters::Register<Parameters::NetworkCountReopens>
+        ("Count each time a producer under a production network is stopped again after it became "
+         "operable as a re-opening against --max-well-status-switch-for-wells.");
     Parameters::Register<Parameters::GasLiftNetworkResponse>
         ("Answer the gas lift optimiser's trial evaluations from the simultaneous network "
          "solve -- the well's rates with every node pressure responding to its lift gas -- "

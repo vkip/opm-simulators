@@ -1745,6 +1745,13 @@ namespace Opm
                 const std::string ctx = iterCtx.inLocalSolve() ? " (NLDD domain solve)" : "";
                 deferred_logger.debug(" well " + this->name() + " gets STOPPED during iteration" + ctx);
                 changed_to_stopped_this_step_ = true;
+                // --network-count-reopens: a network producer stopped again
+                // has been re-opened since its last stop -- by the network's
+                // pressures, not by the local solve, which counts its own.
+                if (this->param_.network_count_reopens_ && this->isProducer()
+                    && underProductionNetwork(simulator) && network_stops_++ > 0) {
+                    ++number_of_well_reopenings_;
+                }
             }
         } else if (well_state.isOpen(this->name())) {
             this->openWell();
@@ -1754,6 +1761,30 @@ namespace Opm
                 this->changed_to_open_this_step_ = true;
             }
         }
+    }
+
+    template<typename TypeTag>
+    bool
+    WellInterface<TypeTag>::
+    underProductionNetwork(const Simulator& simulator) const
+    {
+        const auto& schedule = simulator.vanguard().schedule();
+        const int step = simulator.episodeIndex();
+        const auto& network = schedule[step].network();
+        if (!network.active()) {
+            return false;
+        }
+        std::string group = this->well_ecl_.groupName();
+        while (!group.empty()) {
+            if (network.has_node(group)) {
+                return true;
+            }
+            if (group == "FIELD") {
+                break;
+            }
+            group = schedule.getGroup(group, step).parent();
+        }
+        return false;
     }
 
     template<typename TypeTag>

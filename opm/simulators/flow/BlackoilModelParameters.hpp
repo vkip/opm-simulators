@@ -190,6 +190,7 @@ struct NetworkNewtonGroupActiveSet { static constexpr bool value = false; };
 struct NetworkAutochoke { static constexpr bool value = false; };
 struct NetworkAutochokeBracketSamples { static constexpr int value = 300; };
 struct NetworkComplementarity { static constexpr bool value = false; };
+struct NetworkCountReopens { static constexpr bool value = false; };
 struct GasLiftNetworkResponse { static constexpr bool value = false; };
 struct NetworkDumpFailures { static constexpr auto value = ""; };
 // Reservoir coupling: when false (default) the master exchanges node pressures
@@ -488,6 +489,7 @@ public:
     bool network_autochoke_ = false;
     int network_autochoke_bracket_samples_ = 300;
     bool network_complementarity_ = false;
+    bool network_count_reopens_ = false;
     bool gaslift_network_response_ = false;
 
     /// Reservoir coupling: use loose (per-outer-iteration) master/slave network

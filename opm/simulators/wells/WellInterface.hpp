@@ -558,6 +558,12 @@ protected:
     int number_of_well_reopenings_{0};
     // highest lift gas rate at which the well was stopped as it could not operate in this time step
     std::optional<Scalar> max_inoperable_alq_{};
+    // --network-count-reopens: stops of a network producer during this step
+    int network_stops_{0};
+
+    /// Whether the well's group, or one above it, is a node of the active
+    /// production network.
+    bool underProductionNetwork(const Simulator& simulator) const;
 
     Scalar wpolymer() const;
     Scalar wfoam() const;
