@@ -346,7 +346,7 @@ public:
     bool networkAutochoke() const { return network_autochoke_; }
     /// See --network-backpressure-group-aware.
     void useBackpressureGroupAware(const bool on) { backpressure_group_aware_ = on; }
-    /// See --gas-lift-network-optimizer.
+    /// Gas lift optimised on the solved network (the Newton network solvers).
     void useGasLiftNetworkOptimizer(const bool on) { gaslift_network_optimizer_ = on; }
     bool gasLiftNetworkOptimizer() const { return gaslift_network_optimizer_; }
     /// See --gas-lift-network-coupling.
@@ -547,7 +547,7 @@ protected:
         std::map<std::string, Scalar> secant;
         /// --network-newton-group-active-set: what this solve decided.
         std::optional<GroupActiveSet> active_set;
-        /// --gas-lift-network-optimizer: optimised open wells at zero rate,
+        /// Gas lift on the solved network: optimised open wells at zero rate,
         /// left out of the system, shut, for the optimiser to revive.
         std::vector<typename NetworkSolve::ProductionSystem<Scalar>::Well> idle_glo;
     };

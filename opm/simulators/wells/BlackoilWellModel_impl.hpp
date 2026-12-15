@@ -1610,13 +1610,8 @@ namespace Opm {
                 // Only on a network balanced in this pass: past the balancing
                 // window the trees are an earlier iteration's, and the well
                 // model's optimiser follows the wells from there.
-                static const bool stale_skip = [] {
-                    const char* v = std::getenv("OPM_GLIFT_STALE");
-                    return v != nullptr && std::string(v) == "skip";
-                }();
-                if (this->param_.gaslift_network_optimizer_ && this->network_.usesNewtonSolver()
-                    && (updatePotentials || stale_skip)) {
-                    on_network = updatePotentials ? this->optimizeGasLiftOnNetwork_() : std::optional<bool>{false};
+                if (this->param_.gaslift_network_optimizer_ && updatePotentials) {
+                    on_network = this->optimizeGasLiftOnNetwork_();
                 }
                 alq_updated = on_network.has_value()
                     ? *on_network

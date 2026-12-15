@@ -42,13 +42,11 @@ add_network_cost_test(
             --network-complementarity=true
 )
 
-# Gas lift answered by the network. Measured 2026-08-24: 0 fallbacks, 521
-# Newton, 9051 well solves, B-3H 32 % of them. Legacy: 2607 and 49320.
-# Measured 2026-11-18 on master 93ca27e36: 2 fallbacks, 133 Newton, 2318 well
-# solves. The upstream gas lift changes (#7586) move the run by ~1e-6, enough
-# to reach one system at report step 8 that no Jacobian (differenced, analytic
-# or complementarity) solves; the sub-loop meets it twice. Falling back there
-# is the intended behaviour, so the bound allows it.
+# Gas lift optimised on the solved network, as the Newton network solvers do.
+# Measured 2026-12-15: 0 fallbacks, 435 Newton, 7950 well solves, C-1H 18 % of
+# them. Legacy: 2607 and 49320. Upstream gas lift changes can move the run
+# enough to reach a system that no Jacobian solves; falling back there is the
+# intended behaviour, so the bound allows two.
 add_network_cost_test(
   CASENAME gaslift_complementarity
   FILENAME GASLIFT-13
@@ -59,7 +57,7 @@ add_network_cost_test(
   MAX_WELL_SHARE 45
   TEST_ARGS --network-solver=newton
             --network-newton-group-rows=false --network-newton-group-active-set=false
-            --network-group-control=true --gas-lift-network-response=true
+            --network-group-control=true
             --network-complementarity=true
 )
 

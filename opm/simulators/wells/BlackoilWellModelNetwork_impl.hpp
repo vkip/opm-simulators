@@ -242,8 +242,8 @@ update(const bool mandatory_network_balance,
                     well->updateIPRImplicit(well_model_.simulator(),
                                             well_model_.groupStateHelper(),
                                             well_model_.wellState());
-                    // --gas-lift-network-optimizer revives lifted wells that do
-                    // not flow; their implicit inflow is linearised at no flow.
+                    // Gas lift on the solved network revives lifted wells that
+                    // do not flow; their implicit inflow is linearised at no flow.
                     if (this->gasLiftNetworkOptimizer() && well->isProducer()
                         && glo.has_well(well->name())) {
                         const auto& rates = well_model_.wellState().well(well->indexOfWell()).surface_rates;

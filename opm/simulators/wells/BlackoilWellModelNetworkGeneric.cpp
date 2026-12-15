@@ -729,10 +729,10 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
         }
         // A well under gas lift optimisation gets its alq from an optimiser
         // that runs between network passes and reacts to the node pressures it
-        // saw. Taking the alq as a constant here is right within one solve, but
-        // the runs diverge from the relaxed update by 100 % and more over a
-        // schedule (GASLIFT-13/14), so until that coupling is understood the
-        // network is handed back.
+        // saw. Taking the alq as a constant here diverges from the relaxed
+        // update by 100 % and more over a schedule (GASLIFT-13/14) unless the
+        // optimiser works on the solved network, or the coupling linearises
+        // it; without either the network is handed back.
         const bool under_glo = schedule[reportStepIdx].glo().has_well(name);
         if (under_glo && !this->gasLiftOnNetwork_()) {
             return giveUp(fmt::format("{} is under gas lift optimisation", name));
@@ -1081,8 +1081,8 @@ newtonProductionNodePressures(const Network::ExtNetwork& network,
             ++pinned_cmode[static_cast<int>(e[14])];
         }
         if (!(current > Scalar{0}) && !w.in_group && !candidate.node_is_choke) {
-            // --gas-lift-network-optimizer: an optimised well that does not lift
-            // now is the optimiser's to revive; it is kept for it, shut.
+            // Optimised on the solved network, a lifted well that does not
+            // lift now is the optimiser's to revive; it is kept for it, shut.
             if (free_for_gas_lift && this->gaslift_network_optimizer_ && Sys::hasTubing(w)) {
                 w.shut = true;
                 w.dead_above = 0.0;
