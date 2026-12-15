@@ -187,7 +187,6 @@ BlackoilModelParameters<Scalar>::BlackoilModelParameters()
     network_autochoke_bracket_samples_ = Parameters::Get<Parameters::NetworkAutochokeBracketSamples>();
     network_complementarity_ = Parameters::Get<Parameters::NetworkComplementarity>();
     network_count_reopens_ = Parameters::Get<Parameters::NetworkCountReopens>();
-    gaslift_network_response_ = Parameters::Get<Parameters::GasLiftNetworkResponse>();
     gaslift_network_optimizer_ = Parameters::Get<Parameters::GasLiftNetworkOptimizer>();
     gaslift_network_coupling_ = Parameters::Get<Parameters::GasLiftNetworkCoupling>();
     network_dump_failures_ = Parameters::Get<Parameters::NetworkDumpFailures>();
@@ -495,10 +494,6 @@ void BlackoilModelParameters<Scalar>::registerParameters()
     Parameters::Register<Parameters::NetworkCountReopens>
         ("Count each time a producer under a production network is stopped again after it became "
          "operable as a re-opening against --max-well-status-switch-for-wells.");
-    Parameters::Register<Parameters::GasLiftNetworkResponse>
-        ("Answer the gas lift optimiser's trial evaluations from the simultaneous network "
-         "solve -- the well's rates with every node pressure responding to its lift gas -- "
-         "instead of a well solve at a fixed thp (Newton network solvers only).");
     Parameters::Register<Parameters::GasLiftNetworkOptimizer>
         ("Optimise the lift gas of the wells in production network trees the Newton network "
          "solver solved on the solved network itself: whole increments by the gain of the "
@@ -625,15 +620,13 @@ std::string BlackoilModelParameters<Scalar>::applyNetworkSolverDefaults()
     requireNewton<Parameters::NetworkGroupControl>(newton, "--network-group-control", errors);
     requireNewton<Parameters::NetworkAutochoke>(newton, "--network-autochoke", errors);
     requireNewton<Parameters::NetworkComplementarity>(newton, "--network-complementarity", errors);
-    requireNewton<Parameters::GasLiftNetworkResponse>(newton, "--gas-lift-network-response", errors);
     requireNewton<Parameters::GasLiftNetworkOptimizer>(newton, "--gas-lift-network-optimizer", errors);
     requireNewton<Parameters::GasLiftNetworkCoupling>(newton, "--gas-lift-network-coupling", errors);
     if (givenOn<Parameters::GasLiftNetworkCoupling>()
-        && (Parameters::Get<Parameters::GasLiftNetworkResponse>()
-            || Parameters::Get<Parameters::GasLiftNetworkOptimizer>()))
+        && Parameters::Get<Parameters::GasLiftNetworkOptimizer>())
     {
         errors.emplace_back("--gas-lift-network-coupling cannot be combined with "
-                            "--gas-lift-network-response or --gas-lift-network-optimizer");
+                            "--gas-lift-network-optimizer");
     }
     requireNewton<Parameters::NetworkDumpFailures>(newton, "--network-dump-failures", errors);
 

@@ -327,10 +327,7 @@ protected:
                                          bool bhp_is_limited,
                                          bool debug_output = true) const = 0;
 
-    /// What the well would do with this much lift gas. The base answer is a
-    /// well solve at the well's fixed thp; the typed class can answer from
-    /// the network instead.
-    virtual std::optional<RatesAndBhp> computeWellRatesWithALQ_(Scalar alq, Scalar bhp) const;
+    std::optional<RatesAndBhp> computeWellRatesWithALQ_(Scalar alq, Scalar bhp) const;
 
     /// --gas-lift-network-coupling: the change of the tree's production
     /// through the node pressures when the lift gas goes from alq to new_alq

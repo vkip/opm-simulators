@@ -344,12 +344,8 @@ public:
     /// computed on the typed side, where the well's density lives.
     void setWellVfpDp(const std::string& well, const Scalar dp) { well_vfp_dp_[well] = dp; }
     bool networkAutochoke() const { return network_autochoke_; }
-    /// Answer the gas lift optimiser's trials from the network instead of
-    /// from a well solve at a fixed thp.
-    void useGasLiftNetworkResponse(const bool on) { gaslift_network_response_ = on; }
     /// See --network-backpressure-group-aware.
     void useBackpressureGroupAware(const bool on) { backpressure_group_aware_ = on; }
-    bool gasLiftNetworkResponse() const { return gaslift_network_response_; }
     /// See --gas-lift-network-optimizer.
     void useGasLiftNetworkOptimizer(const bool on) { gaslift_network_optimizer_ = on; }
     bool gasLiftNetworkOptimizer() const { return gaslift_network_optimizer_; }
@@ -369,13 +365,6 @@ public:
     /// update solved, or a tree's solve does not reproduce: the well model's
     /// optimiser then takes the call. The same on every rank. Collective.
     std::optional<GasLiftDecision> optimizeGasLift(int reportStepIdx) const;
-
-    /// What a well would produce, and at what bhp, with its lift gas set to
-    /// alq -- with every node pressure responding. Water, oil, gas, bhp, all
-    /// SI and production positive; nullopt if the well is in no solved tree
-    /// or the trial does not converge.
-    std::optional<std::array<Scalar, 4>>
-    gasLiftTrial(const std::string& well, const Scalar alq) const;
 
     /// --gas-lift-network-coupling: the change of the production of the
     /// well's tree through the node pressures when the well's lift gas goes
@@ -636,13 +625,12 @@ public:
         }
     }
 protected:
-    bool gaslift_network_response_ = false;
     bool gaslift_network_optimizer_ = false;
     bool gaslift_network_coupling_ = false;
     /// Trees with optimised wells are solved, the wells free, for one of the
     /// network gas lift options.
     bool gasLiftOnNetwork_() const
-    { return gaslift_network_response_ || gaslift_network_optimizer_ || gaslift_network_coupling_; }
+    { return gaslift_network_optimizer_ || gaslift_network_coupling_; }
     bool backpressure_group_aware_ = false;
     std::string network_dump_prefix_;
     mutable int network_dumps_written_ = 0;

@@ -3358,8 +3358,8 @@ BOOST_AUTO_TEST_CASE(replay_production_failures)
 // Gas lift analysis on dumped production systems. Per well with tubing, the oil
 // gained per unit lift gas for one increment, three ways: the well's potential
 // at the node pressure of the solve (fixed thp, as the well-solve oracle), its
-// potential at the node pressure of a re-solve with the increment (as
-// --gas-lift-network-response), and the change of the whole tree's oil in that
+// potential at the node pressure of a re-solve with the increment, and the
+// change of the whole tree's oil in that
 // re-solve. With OPM_GLIFT_ALLOCATE, a stage-1-like allocation from zero lift
 // gas with each of the three, a best-first allocation on the tree's oil and an
 // exhaustive search over the increments, all scored by the tree's oil.

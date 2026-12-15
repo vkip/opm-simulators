@@ -223,7 +223,6 @@ update(const bool mandatory_network_balance,
         this->useNewtonExactTargets(well_model_.param().network_newton_exact_group_targets_);
         this->useNewtonCheck(well_model_.param().network_newton_check_);
         this->setGroupSwitchTolerance(well_model_.param().group_switch_tolerance_);
-        this->useGasLiftNetworkResponse(well_model_.param().gaslift_network_response_);
         this->useGasLiftNetworkOptimizer(well_model_.param().gaslift_network_optimizer_);
         this->useGasLiftNetworkCoupling(well_model_.param().gaslift_network_coupling_);
         this->useBackpressureGroupAware(well_model_.param().network_backpressure_group_aware_);

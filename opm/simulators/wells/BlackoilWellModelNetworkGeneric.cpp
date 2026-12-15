@@ -2601,60 +2601,6 @@ groupCompensation_(const std::string& well) const
 }
 
 template<typename Scalar, typename IndexTraits>
-std::optional<std::array<Scalar, 4>>
-BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
-gasLiftTrial(const std::string& well, const Scalar alq) const
-{
-    for (const auto& [root, tree] : last_production_solve_) {
-        if (!tree.system) {
-            continue;
-        }
-        const int w = tree.system->wellIndex(well);
-        if (w < 0) {
-            continue;
-        }
-        // A copy with the trial alq, solved from where the tree was.
-        // The well keeps its limits here, so the network state the trial solves
-        // is one the field could actually be in; the potential is then read off
-        // at the node pressure that state gives. Freeing the well instead lets
-        // it flow at a rate it is never allowed, which moves the node pressure
-        // to somewhere it never sits and the optimiser then applies the limit on
-        // top of a potential taken at the wrong pressure.
-        auto trial = *tree.system;
-        trial.setVfpProperties(*well_model_.getVFPProperties().getProd());
-        trial.setWellAlq(w, alq);
-        std::vector<Scalar> guess(tree.order.size(), Scalar{0});
-        for (std::size_t n = 0; n < tree.order.size(); ++n) {
-            if (const auto it = tree.pressures.find(tree.order[n]); it != tree.pressures.end()) {
-                guess[n] = it->second;
-            }
-        }
-        const auto result = NetworkSolve::solve(trial, guess, this->solveParams(), NetworkSolve::FullStep{});
-        if (!result.converged) {
-            // A failed trial falls back to the well-solve oracle silently, which
-            // changes the optimiser's path without a trace; leave one.
-            if (!this->network_dump_prefix_.empty()) {
-                std::ofstream out(fmt::format("{}_trial_{}.txt", this->network_dump_prefix_,
-                                              this->network_dumps_written_++));
-                if (out) { NetworkSolve::write(trial, guess, out); }
-            }
-            OpmLog::debug(fmt::format("Network: gas lift trial for {} at alq {:.4g} did not converge; "
-                                      "the well solve answers it", well, alq * 86400.0));
-            return std::nullopt;
-        }
-        const int node = trial.wells()[w].node;
-        const Scalar p_node = (node == 0) ? trial.terminalPressure() : result.node_pressure[node];
-        const auto potential = trial.potentialAt(w, p_node);
-        if (!potential.has_value()) {
-            return std::nullopt;
-        }
-        return std::array<Scalar, 4>{(*potential)[0], (*potential)[1], (*potential)[2],
-                                     (*potential)[3]};
-    }
-    return std::nullopt;
-}
-
-template<typename Scalar, typename IndexTraits>
 std::optional<std::array<Scalar, 3>>
 BlackoilWellModelNetworkGeneric<Scalar, IndexTraits>::
 gasLiftCoupling(const std::string& well, const Scalar alq, const Scalar new_alq,

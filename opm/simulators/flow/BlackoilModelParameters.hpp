@@ -191,7 +191,6 @@ struct NetworkAutochoke { static constexpr bool value = false; };
 struct NetworkAutochokeBracketSamples { static constexpr int value = 300; };
 struct NetworkComplementarity { static constexpr bool value = false; };
 struct NetworkCountReopens { static constexpr bool value = false; };
-struct GasLiftNetworkResponse { static constexpr bool value = false; };
 struct GasLiftNetworkOptimizer { static constexpr bool value = false; };
 struct GasLiftNetworkCoupling { static constexpr bool value = false; };
 struct NetworkDumpFailures { static constexpr auto value = ""; };
@@ -492,7 +491,6 @@ public:
     int network_autochoke_bracket_samples_ = 300;
     bool network_complementarity_ = false;
     bool network_count_reopens_ = false;
-    bool gaslift_network_response_ = false;
     bool gaslift_network_optimizer_ = false;
     bool gaslift_network_coupling_ = false;
 
