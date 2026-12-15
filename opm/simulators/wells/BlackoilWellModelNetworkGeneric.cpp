@@ -3233,6 +3233,14 @@ updatePressures(const int reportStepIdx,
                         }
                     }
                 }
+            } else if (this->gaslift_network_coupling_
+                       && well_model_.schedule().glo(reportStepIdx).active()) {
+                // --gas-lift-network-coupling linearises the simultaneous solve
+                // of each tree; the relaxed update keeps its own pressures.
+                for (const auto& tree : network.network.get().roots()) {
+                    static_cast<void>(this->newtonProductionNodePressures(
+                        network.network.get(), reportStepIdx, tree.get()));
+                }
             }
         } else {
             result = this->computePressures(network.network.get(),

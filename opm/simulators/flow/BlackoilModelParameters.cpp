@@ -495,9 +495,11 @@ void BlackoilModelParameters<Scalar>::registerParameters()
         ("Count each time a producer under a production network is stopped again after it became "
          "operable as a re-opening against --max-well-status-switch-for-wells.");
     Parameters::Register<Parameters::GasLiftNetworkCoupling>
-        ("Keep the well model's gas lift optimiser and its trials at fixed thp, and add to each "
-         "gradient the change of the tree's production through the node pressures, from one "
-         "linearisation of the last network solve (Newton network solvers only).");
+        ("Instead of optimising the lift gas on the solved network, as the Newton network "
+         "solvers do, keep the well model's gas lift optimiser and its trials at fixed thp, and "
+         "add to each gradient the change of the tree's production through the node pressures, "
+         "from one linearisation of the network solve. With the fixed point update the trees "
+         "with optimised wells are also solved simultaneously for it.");
     Parameters::Register<Parameters::NetworkDumpFailures>
         ("Path prefix for writing out each network system that fails to converge, for replay in "
          "the standalone bench; empty disables it (Newton network solvers only)");
@@ -615,7 +617,6 @@ std::string BlackoilModelParameters<Scalar>::applyNetworkSolverDefaults()
     requireNewton<Parameters::NetworkGroupControl>(newton, "--network-group-control", errors);
     requireNewton<Parameters::NetworkAutochoke>(newton, "--network-autochoke", errors);
     requireNewton<Parameters::NetworkComplementarity>(newton, "--network-complementarity", errors);
-    requireNewton<Parameters::GasLiftNetworkCoupling>(newton, "--gas-lift-network-coupling", errors);
     requireNewton<Parameters::NetworkDumpFailures>(newton, "--network-dump-failures", errors);
 
     if (newton) {
