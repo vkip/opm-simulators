@@ -2951,14 +2951,12 @@ private:
         for (const auto& wellName : schedule.wellNames(stepIdx)) {
             const auto& well = schedule.getWell(wellName, stepIdx);
 
-            const auto hasLocalConnection =
-                std::any_of(well.getConnections().begin(), well.getConnections().end(),
-                            [&vanguard](const auto& conn)
-                            {
-                                return vanguard.compressedIndex(conn.global_index()) >= 0;
-                            });
-
-            if (hasLocalConnection) {
+            // The schedule was built on the sector's cells, so only a well
+            // outside it has no connections. Whether this rank holds one of
+            // them says nothing: in parallel the I/O rank fills in the global
+            // well data, and a sector well on another rank is no parent-only
+            // well.
+            if (!well.getConnections().empty()) {
                 continue;
             }
 
