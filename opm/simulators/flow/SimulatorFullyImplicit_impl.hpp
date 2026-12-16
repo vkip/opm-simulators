@@ -35,6 +35,7 @@
 #include <opm/simulators/linalg/TPSALinearSolverParameters.hpp>
 
 #include <opm/simulators/utils/readDeck.hpp>
+#include <opm/simulators/utils/ScheduleDistributor.hpp>
 
 #include <fmt/format.h>
 
@@ -314,6 +315,11 @@ bool
 SimulatorFullyImplicit<TypeTag>::
 runStep(SimulatorTimer& timer)
 {
+    // The other ranks may hold only part of the schedule: send them this
+    // report step and the next.
+    ScheduleDistributor::instance()
+        .beginReportStep(simulator_.vanguard().schedule(), timer.currentStepNum());
+
     if (schedule().exitStatus().has_value()) {
         if (terminalOutput_) {
             OpmLog::info("Stopping simulation since EXIT was triggered by an action keyword.");
