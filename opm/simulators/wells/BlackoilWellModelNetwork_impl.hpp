@@ -237,21 +237,28 @@ update(const bool mandatory_network_balance,
             // for all of them, or a network solve arrives with a well it cannot
             // linearise and hands the whole network back to the relaxed update.
             const auto& glo = well_model_.schedule().glo(episodeIdx);
+            // A rank leaving this loop at a failing well (a singular multisegment
+            // well) would meet the collectives below alone: finish, then fail together.
+            auto ipr_exc_type = ExceptionType::NONE;
+            std::string ipr_exc_msg;
             for (const auto& well : well_model_) {
                 if (well->wellEcl().predictionMode()) {
-                    well->updateIPRImplicit(well_model_.simulator(),
-                                            well_model_.groupStateHelper(),
-                                            well_model_.wellState());
-                    // Gas lift on the solved network revives lifted wells that
-                    // do not flow; their implicit inflow is linearised at no flow.
-                    if (this->gasLiftNetworkOptimizer() && well->isProducer()
-                        && glo.has_well(well->name())) {
-                        const auto& rates = well_model_.wellState().well(well->indexOfWell()).surface_rates;
-                        if (std::all_of(rates.begin(), rates.end(), [](const Scalar q) { return q == Scalar{0}; })) {
-                            well->implicitIprFromConnections(well_model_.simulator(), well_model_.wellState(),
-                                                             deferred_logger);
+                    try {
+                        well->updateIPRImplicit(well_model_.simulator(),
+                                                well_model_.groupStateHelper(),
+                                                well_model_.wellState());
+                        // Gas lift on the solved network revives lifted wells that
+                        // do not flow; their implicit inflow is linearised at no flow.
+                        if (this->gasLiftNetworkOptimizer() && well->isProducer()
+                            && glo.has_well(well->name())) {
+                            const auto& rates = well_model_.wellState().well(well->indexOfWell()).surface_rates;
+                            if (std::all_of(rates.begin(), rates.end(), [](const Scalar q) { return q == Scalar{0}; })) {
+                                well->implicitIprFromConnections(well_model_.simulator(), well_model_.wellState(),
+                                                                 deferred_logger);
+                            }
                         }
                     }
+                    OPM_PARALLEL_CATCH_CLAUSE(ipr_exc_type, ipr_exc_msg);
                     // The tubing table's datum is not the well's reference
                     // depth; the well's thp evaluation corrects for it and
                     // the network system has to apply the same.
@@ -268,6 +275,8 @@ update(const bool mandatory_network_balance,
                     this->setWellVfpDp(well->name(), dp);
                 }
             }
+            checkForExceptionsAndThrow(ipr_exc_type,
+                                       "Network: updating the implicit IPRs failed: " + ipr_exc_msg, comm);
         }
 
         bool more_network_sub_update = false;
@@ -391,13 +400,21 @@ update(const bool mandatory_network_balance,
                                                       "wells (tolerance {:.3g}); solving the network again",
                                                       mismatch, ipr_tolerance));
                         }
+                        auto ipr_exc_type = ExceptionType::NONE;
+                        std::string ipr_exc_msg;
                         for (const auto& well : well_model_) {
                             if (well->isProducer() && well->wellEcl().predictionMode()) {
-                                well->updateIPRImplicit(well_model_.simulator(),
-                                                        well_model_.groupStateHelper(),
-                                                        well_model_.wellState());
+                                try {
+                                    well->updateIPRImplicit(well_model_.simulator(),
+                                                            well_model_.groupStateHelper(),
+                                                            well_model_.wellState());
+                                }
+                                OPM_PARALLEL_CATCH_CLAUSE(ipr_exc_type, ipr_exc_msg);
                             }
                         }
+                        checkForExceptionsAndThrow(ipr_exc_type,
+                                                   "Network: updating the implicit IPRs failed: " + ipr_exc_msg,
+                                                   comm);
                         continue;
                     }
                 }
