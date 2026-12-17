@@ -769,6 +769,7 @@ list (APPEND TEST_DATA_FILES
   tests/TESTWELLMODEL.DATA
   tests/WELL_ENERGY_COUPLING.DATA
   tests/WELL_ENERGY_COUPLING_3P.DATA
+  tests/SHUT_STOPPED_WELLS.DATA
   tests/liveoil.DATA
   tests/capillary.DATA
   tests/capillary_overlap.DATA
