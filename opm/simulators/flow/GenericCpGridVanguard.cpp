@@ -253,9 +253,15 @@ doLoadBalance_(const Dune::EdgeWeightMethod             edgeWeightsMethod,
 
         // Estimated well work for the partitioner and the load balancing report: the
         // number of segments of each well averaged over the simulated time while open.
-        const auto wellWork = (mpiSize > 1)
-            ? computeWellWork(schedule, restart ? eclState1.getInitConfig().getRestartStep() : 0)
-            : std::unordered_map<std::string, double>{};
+        std::unordered_map<std::string, double> wellWork;
+        if (mpiSize > 1) {
+            // Only rank 0 is sure to hold every report step of the schedule.
+            if (this->grid_->comm().rank() == 0) {
+                wellWork = computeWellWork(schedule, restart ? eclState1.getInitConfig().getRestartStep() : 0);
+            }
+            Parallel::MpiSerializer ser(this->grid_->comm());
+            ser.broadcast(Parallel::RootRank{0}, wellWork);
+        }
         if (partitionMethod == Dune::PartitionMethod::zoltanGoG && this->partitionWellWeight() > 0) {
             this->grid_->setWellWork(wellWork);
         }
